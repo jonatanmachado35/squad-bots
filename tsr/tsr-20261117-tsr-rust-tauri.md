@@ -76,7 +76,7 @@ Este TSR traduz as decisões de arquitetura do ADR (portas e adaptadores, decis�
 1. **Compatibilidade com Tauri:** Tauri serve o front como arquivos estáticos e expõe comandos/eventos via JS (`@tauri-apps/api`). Qualquer SPA funciona; React é a escolha mais madura nesse ecossistema (templates oficiais do Tauri, exemplos abundantes).
 2. **Ecossistema:** maior comunidade, mais bibliotecas (TanStack Query, Zustand, Tailwind, Lucide), facilidade de encontrar docs e profissionais.
 3. **Sem servidor:** SPA não precisa de SSR nem de Node rodando na máquina do usuário. O Vite builda uma vez; o Tauri empacota os arquivos estáticos no binário.
-4. **Time:** o dono já trabalha com TypeScript/React no ecossistema de produtos do dono (histórico de memória), reduzindo ramp-up.
+4. **Time:** o dono já trabalha com TypeScript/React nos seus próprios produtos (histórico de memória), reduzindo ramp-up.
 5. **Lovable não se aplica:** Lovable é uma ferramenta de geração de UI web (Next.js/Vue/Angular hospedada). O squad-bots é um app desktop local, instalável, sem servidor, com janela renderida pelo WebView do SO via Tauri. O front é desenvolvido pelo time, não gerado por Lovable.
 
 **Alternativa avaliada e rejeitada:** Vue/Nuxt e Angular. São válidos, mas adicionam curva de aprendizado para um produto de dono com time pequeno, sem ganho de pattern fit com Tauri.
