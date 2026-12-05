@@ -4,3 +4,14 @@
 .DS_Store
 # Rust (build)
 target/
+# Node (front)
+node_modules/
+# Tauri (artefatos de build)
+src-tauri/gen/
+WixTools/
+*.app
+*.dmg
+*.msi
+*.AppImage
+*.deb
+*.rpm
