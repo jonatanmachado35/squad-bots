@@ -3,13 +3,6 @@
 version = 4
 
 [[package]]
-name = "adapters"
-version = "0.1.0"
-dependencies = [
- "core",
-]
-
-[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -376,10 +369,6 @@ dependencies = [
  "time",
  "version_check",
 ]
-
-[[package]]
-name = "core"
-version = "0.1.0"
 
 [[package]]
 name = "core-foundation"
@@ -2859,6 +2848,17 @@ dependencies = [
  "libc",
  "system-deps 7.0.8",
 ]
+
+[[package]]
+name = "squad_adapters"
+version = "0.1.0"
+dependencies = [
+ "squad_core",
+]
+
+[[package]]
+name = "squad_core"
+version = "0.1.0"
 
 [[package]]
 name = "stable_deref_trait"

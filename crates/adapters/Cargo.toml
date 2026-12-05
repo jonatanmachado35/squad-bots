@@ -1,13 +1,13 @@
 [package]
-name = "adapters"
+name = "squad_adapters"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [lib]
-name = "adapters"
+name = "squad_adapters"
 path = "src/lib.rs"
 
 [dependencies]
-core = { path = "../core" }
+squad_core = { path = "../core" }
