@@ -10,7 +10,7 @@ empresa envolvido: não use outro servidor de memória de empresa.
   em outro projeto e mistura os conhecimentos.
 - Nunca `global: true`.
 - Leia primeiro: `_rules/regras-inegociaveis.md`, `concepts/visao-do-produto.md`, as decisões
-  `decisions/001` a `007` e `specs/001-fatia-devops-esteira.md`.
+  `decisions/001` a `008` e `specs/001-fatia-devops-esteira.md` (v6).
 - Não gravar na memória credenciais, tokens, dados pessoais nem dados de clientes de terceiros.
 <!-- END:ai-memory-scope -->
 
