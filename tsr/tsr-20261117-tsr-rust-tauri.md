@@ -1,6 +1,6 @@
 # TSR squad-bots: stack Rust + Tauri 2.x
 
-**Tipo:** tsr | **Status:** aprovado | **Cliente:** Dono | **Projeto:** squad-bots | **Repo:** squad-bots | **Autor:** tech-lead | **Data:** 2026-11-17 | **Relacionados:** [decisions/004-tauri-rust-e-nucleo-separado.md, decisions/005-multiplataforma-e-produto-publico.md]
+**Tipo:** tsr | **Status:** aprovado (pelo dono em 2026-11-17; revisão da seção 6.2 em 2026-11-18, após o spike; seções 5, 6.2, 11, 15, 16 e 17 revistas em 2026-12-04 pela decisão 008) | **Cliente:** Dono | **Projeto:** squad-bots | **Repo:** squad-bots | **Autor:** tech-lead (texto consolidado pelo revisor) | **Data:** 2026-11-17 | **Relacionados:** [decisions/004-tauri-rust-e-nucleo-separado.md, decisions/005-multiplataforma-e-produto-publico.md, decisions/008-gateways-e-provedores-compativeis.md, adr/adr-20261117-adr-portas-adaptadores.md, specs/001-fatia-devops-esteira.md, spikes/spike-20261118-isolamento-e-claude.md]
 
 **Tags:** [tsr, stack, tecnologia, cliente/dono, projeto/squad-bots, repo/squad-bots, status/aprovado]
 
@@ -8,233 +8,251 @@
 
 ## 1. Resumo executivo
 
-O squad-bots é um aplicativo de desktop multiplataforma (macOS na v1, Windows e Linux no desenho) construído com **Tauri 2.x** para a janela e **Rust** para o núcleo. Não há servidor, nuvem, Postgres, Redis nem fila externa. O núcleo fica separado da janela (decisão 004), roda em segundo plano com a janela fechada (bandeja do sistema, CA20) e fala com provedores externos apenas pelos CLIs oficiais do usuário (`az`, `claude` do Claude Code), nunca por token extraído de variável de ambiente (regras inegociáveis 2 e 3).
+O squad-bots é um aplicativo de desktop multiplataforma (macOS na v1, Windows e Linux no desenho) construído com Tauri 2.x para a janela e Rust para o núcleo. Não há servidor, nuvem, Postgres, Redis nem fila externa. O núcleo fica separado da janela (decisão 004), roda em segundo plano com a janela fechada (bandeja do sistema, CA20) e fala com provedores externos apenas pelos CLIs oficiais do usuário (`az` e `claude`, do Claude Code), nunca por credencial herdada do ambiente do dev (regras inegociáveis 2 e 3).
 
-Este TSR traduz as decisões de arquitetura do ADR (portas e adaptadores, decisão 003; isolamento por sistema, decisão 005; licenciamento como porta, decisão 006) em stack tecnológica concreta e viável para backend (Rust) e frontend (janela web dentro do Tauri).
+Este TSR traduz as decisões de arquitetura do ADR (portas e adaptadores, decisão 003; isolamento por sistema, decisão 005; licenciamento como porta, decisão 006; modo de autenticação como dado, decisão 008) em stack tecnológica concreta para o núcleo (Rust) e a janela (web dentro do Tauri).
 
 ---
 
-## 2. Matriz de decisão (critérios do TSR)
+## 2. Decisão de stack
 
-| Critério | Peso | Rust + Tauri | Alternativa Electron + Node | Alternativa Java + JavaFX |
-|----------|------|--------------|-----------------------------|---------------------------|
-| Time Expertise | 30% | 4 (Rust exigível pela decisão 004; curva de ramp-up esperada) | 5 (se o time souber JS/TS) | 3 |
-| Ecosystem Maturity | 20% | 4 (Tauri 2.x maduro, crates estáveis, keyring, cargo-deny) | 5 | 4 |
-| Pattern Fit | 20% | 5 (traits = portas, adaptadores naturais, sem dependência do núcleo em janela) | 3 (janela e lógica misturadas) | 3 |
-| Performance/Cost | 15% | 5 (binário nativo, leve, sem runtime pesado, multi-SO desde cedo) | 3 (Electron pesa RAM) | 4 |
-| Hiring Market | 10% | 3 (Rust menos abundante, mas suficiente para produto de dono) | 5 | 4 |
-| Maintenance | 5% | 5 (estabilidade, sem quebra frequente, sem servidor para manter) | 4 | 4 |
-| **TOTAL** | 100% | **4.45** | **4.05** | **3.65** |
-
-**Decisão:** Rust + Tauri 2.x. Já decidido no ADR (decisão 004); a matriz confirma que não há razão técnica para mudar.
+Rust + Tauri 2.x já está decidido (decisão 004). Alternativas como Electron e Java foram descartadas lá; este TSR não as reavalia nem usa matriz com notas.
 
 ---
 
 ## 3. Stack definida
 
-### 3.1. Núcleo (backend) — Rust
+### 3.1. Núcleo (backend): Rust
 
 | Camada | Tecnologia | Justificativa |
 |--------|------------|---------------|
-| Linguagem | Rust 1.8x+ (edition 2024) | Decisão 004. Segurança de memória, concorrência sem data races, binário único por SO, sem runtime. |
-| Runtime assíncrono | Tokio | Padrão de fato no ecossistema Rust; suporte a `tokio::process` para filhos restritos (requisito 5 do TSR). |
-| DI / portas e adaptadores | Traits Rust + injeção manual de dependência | O núcleo conhece traits (portas). Adaptadores são implementações concretas. Nenhuma dependência do núcleo em adaptador (ADR seção 2). |
-| Banco de estado | SQLite embutido (rusqlite ou sqlx com SQLite) | Arquivo único na pasta de dados do app (Tauri app data dir), nunca dentro do clone do dev. ACID, consultas SQL, zero dependência de servidor externo (regra inegociável 1, decisão 004). |
-| Serialização | serde + serde_json | Formato de configuração local (arquivo, sem segredos). |
-| Keyring | crate `keyring` | Cofre nativo de cada sistema (macOS Keychain, Windows Credential Manager, Linux Secret Service). Só tipo e local, nunca valor de segredo (requisito 2 do TSR). |
-| Processos filhos | `tokio::process::Command` | Sem `clap` para processo filho (requisito 5). Diretório de trabalho limitado ao worktree do projeto; sem montagem de comando por concatenação de texto (CA21, ADR seção 3). |
-| CLI Azure | `az` (binário do usuário, via `az login`) | Chamado como processo filho; nenhum token do Azure guardado pelo app (decisão 002). |
-| CLI Claude Code | `claude` (binário do usuário, logado) | Chamado como processo filho; conta do próprio dev (regra inegociável 3, decisão 001). |
-| Filtro de segredos | crate próprio do núcleo (regex + allowlist) | Remove tokens/chaves/connection strings de logs de CI antes de qualquer envio ao modelo (CA2, ADR seção 3.1). |
-| Testes | `cargo test` + mocks/adaptadores falsos | Adaptador falso de Azure e de `claude` para testar o fluxo de correção sem rede real (CA19). |
-| Checagem de licenças | `cargo-deny` | Bloqueia GPL e AGPL (CA27, decisão 006). Integrado na esteira (seção 6.2). |
+| Linguagem | Rust stable (edition 2024), toolchain fixada via `rust-toolchain.toml` na versão instalada (1.100.0 em 2026-11-18) | Decisão 004. Segurança de memória, concorrência sem data races, binário único por SO, sem runtime. |
+| Runtime assíncrono | Tokio | Padrão de fato no ecossistema Rust; suporte a `tokio::process` para filhos restritos. |
+| Portas e adaptadores | Traits Rust + injeção manual de dependência | O núcleo conhece traits (portas); adaptadores são implementações concretas (ADR seção 2). |
+| Banco de estado | SQLite embutido com `rusqlite` | Arquivo único na pasta de dados do app, nunca dentro do clone do dev. ACID, consultas SQL, sem servidor (regra 1, decisão 004). |
+| Serialização | serde + serde_json | Estruturas internas e comunicação com a janela. |
+| Formato de configuração | TOML | Arquivo `projeto.toml` na pasta de dados do app, sem segredos (seção 11). |
+| Keyring | crate `keyring` | Cofre nativo de cada sistema. O cofre guarda o valor da credencial; o banco guarda só `tipo` e `local`, nunca o valor. Usado de verdade a partir da fatia 2, no modo endereço e chave (decisão 008). |
+| Processos filhos | `tokio::process::Command` com `env_clear()` e lista explícita | Sem `clap`. Argumentos como vetor, sem shell e sem concatenação de texto (CA21, CA31, ADR seção 3). |
+| CLI Azure | `az` (binário do usuário, via `az login`) | Processo filho; nenhum token do Azure guardado pelo app (decisão 002). |
+| CLI `claude` | `claude` (binário do usuário) | Processo filho; login normal do Claude Code em diretório de configuração próprio do app (seção 6.2). Opções confirmadas com `claude --help` e pelo spike, versão 2.1.312. |
+| Filtro de segredos | Módulo próprio do núcleo (regex + allowlist) | Remove tokens, chaves e connection strings de logs antes de qualquer envio ao modelo (CA2). A partir da fatia 2 também mascara o formato da chave cadastrada (CA33). |
+| Testes | `cargo test` + adaptadores falsos | Adaptador falso de Azure e de `claude` testa o fluxo sem rede real (CA19). |
+| Checagem de licenças | `cargo-deny` | Bloqueia GPL e AGPL (CA27, decisão 006). |
 
-### 3.2. Janela (frontend) — dentro do Tauri 2.x
+### 3.2. Janela (frontend), dentro do Tauri 2.x
 
 | Camada | Tecnologia | Justificativa |
 |--------|------------|---------------|
-| Framework web da janela | **React + Vite** (SPA, sem SSR) | Justificativa detalhada na seção 4. Lovable não se aplica (requisito 4). |
-| Linguagem do front | TypeScript | Tipagem, manutenção, alinhamento com o ecossistema do dono. |
-| Gerenciador de pacotes | pnpm | Workspaces, lockfile determinístico, rápido. |
-| State | Zustand (leve) ou React Context | Estado simples da UI (lista de projetos, ocorrências, avisos). |
-| Data fetching | TanStack Query (React Query) | Cache, sincronia com comandos Tauri, polling de PRs/run (espec 001 itens 2 e 3). |
-| Estilização | Tailwind CSS | Rápido, consistente, sem dependência de biblioteca de componentes pesada. |
-| Ícones | Lucide React | Leve, consistente. |
-| Comunicação Janela ↔ Núcleo | Comandos Tauri (`invoke`) + eventos Tauri (`emit`) | A janela chama o núcleo via comandos; o núcleo avisa a janela via eventos (bandeja, notificações, estados de ocorrência). |
-| Build do front | Vite | Build rápido, saída estática servida pelo Tauri. |
+| Framework web | React + Vite (SPA, sem SSR) | Compatível com Tauri; ecossistema maduro e templates oficiais. |
+| Linguagem | TypeScript | Tipagem e manutenção. |
+| Gerenciador de pacotes | pnpm | Lockfile determinístico, rápido. |
+| State | Zustand (opcional, só se justificar) | Só se a complexidade da interface exigir. |
+| Estilização | Tailwind CSS (opcional, só se justificar) | Só se o design exigir. |
+| Data fetching | Nenhum | O polling de PRs e runs é feito pelo núcleo em Rust. A janela chama comandos Tauri e recebe eventos Tauri. |
+| Janela ↔ núcleo | Comandos Tauri (`invoke`) + eventos Tauri (`emit`) | A janela chama o núcleo; o núcleo avisa a janela por eventos. |
 
-**Por que não Lovable:** Lovable gera interfaces visuais para Next.js/Vue/Angular hospedadas na web. O squad-bots é um app de desktop local, instalável, sem servidor, com janela dentro do Tauri. O front é construído pelo time como SPA dentro do Tauri, não por Lovable.
+### 3.3. Framework web da janela: justificativa
 
----
-
-## 4. Framework web da janela — justificativa (requisito 4)
-
-**Escolha:** React + Vite (SPA), dentro do Tauri 2.x.
-
-**Justificativa:**
-
-1. **Compatibilidade com Tauri:** Tauri serve o front como arquivos estáticos e expõe comandos/eventos via JS (`@tauri-apps/api`). Qualquer SPA funciona; React é a escolha mais madura nesse ecossistema (templates oficiais do Tauri, exemplos abundantes).
-2. **Ecossistema:** maior comunidade, mais bibliotecas (TanStack Query, Zustand, Tailwind, Lucide), facilidade de encontrar docs e profissionais.
-3. **Sem servidor:** SPA não precisa de SSR nem de Node rodando na máquina do usuário. O Vite builda uma vez; o Tauri empacota os arquivos estáticos no binário.
+1. Tauri serve o front como arquivos estáticos e expõe comandos e eventos via `@tauri-apps/api`; qualquer SPA funciona, e React é o mais maduro nesse ecossistema.
+2. SPA não precisa de SSR nem de Node na máquina do usuário; o Vite gera os estáticos e o Tauri os empacota.
+3. Vue/Nuxt e Angular foram considerados e não trazem ganho para este caso.
 4. **Time:** o dono já trabalha com TypeScript/React nos seus próprios produtos (histórico de memória), reduzindo ramp-up.
-5. **Lovable não se aplica:** Lovable é uma ferramenta de geração de UI web (Next.js/Vue/Angular hospedada). O squad-bots é um app desktop local, instalável, sem servidor, com janela renderida pelo WebView do SO via Tauri. O front é desenvolvido pelo time, não gerado por Lovable.
-
-**Alternativa avaliada e rejeitada:** Vue/Nuxt e Angular. São válidos, mas adicionam curva de aprendizado para um produto de dono com time pequeno, sem ganho de pattern fit com Tauri.
 
 ---
 
-## 5. Banco de estado (requisito 1)
+## 4. Banco de estado
 
-- **Localização:** pasta de dados do app (Tauri app data dir, `app_data_dir` da API do Tauri). Nunca dentro do clone do dev nem dentro do worktree do projeto.
-- **Formato:** SQLite embutido (arquivo único `.db` ou `.sqlite`). Alternativa de arquivos JSON foi avaliada e rejeitada: SQLite dá ACID, consultas estruturadas (histórico de ocorrências, PRs tratadas, runs), suporte a concorrência leitura/escrita e zero servidor externo (regra inegociável 1, decisão 004).
-- **Tabelas:** projetos, ocorrências (estados CA3-CA15), worktrees criados, histórico de runs, configuração por projeto.
-- **Sem tabela de segredos com valor** (requisito 2): se houver registro de credencial, grava apenas `tipo` (ex: `keyring`) e `local` (ex: `cofre do sistema`), nunca o valor.
-
----
-
-## 6. Credenciais e segredos (requisitos 2 e 3)
-
-- **Nenhuma tabela de segredos com valor.** Se algo for registrado, somente `tipo` e `local` (ex: `tipo=keyring`, `local=cofre do sistema`).
-- **Credenciais só por keyring** (crate `keyring`), que usa o cofre nativo de cada sistema (macOS Keychain, Windows Credential Manager, Linux Secret Service). Nunca variável de ambiente.
-- **Na v1 o app não guarda credencial:** usa `az login` (sessão ativa do dev) e o login do CLI do provedor de IA (conta logada do próprio usuário, regra inegociável 3, decisão 001).
-- **Segredos do produto** (chaves de assinatura, chave de licença futura) nunca entram no repositório nem no app; a esteira de build os recebe por cofre (decisão 006, item 4).
-- **Filtro de segredos:** logs de CI são filtrados (tokens, chaves, connection strings) antes de qualquer envio ao modelo (CA2, ADR seção 3.1).
+- Localização: pasta de dados do app (`app_data_dir` do Tauri). Nunca dentro do clone do dev nem do worktree.
+- Formato: SQLite embutido com `rusqlite`. Arquivos JSON foram rejeitados: SQLite dá ACID, consultas estruturadas (histórico, PRs tratadas, runs) e leitura e escrita concorrentes, sem servidor (regra 1, decisão 004).
+- Tabelas: projetos, ocorrências (estados CA3 a CA15), worktrees criados, histórico de runs, configuração por projeto.
+- Credenciais: o cofre do sistema guarda o valor; o banco guarda apenas `tipo` e `local`.
 
 ---
 
-## 7. Processos filhos e isolamento de worktree (requisito 5)
+## 5. Credenciais e segredos
 
-- **Sem `clap`.** Para processo filho com Tokio, usar `tokio::process::Command`.
-- **Chamada do `git`:** `git worktree add <worktree_dir> <commit>` com `current_dir` limitado ao worktree do projeto. O worktree fica **fora** do clone principal (CA6, espec 001 item 3.1).
-- **Chamada do CLI do Claude Code (`claude`):** invocado como processo filho com `current_dir` no worktree. Sem montagem de comando por concatenação de texto (CA21). Argumentos passados como vetor (`args`), não como string de shell.
-- **Restrição de escopo:** o diretório de trabalho do processo filho é limitado ao worktree. Isso é mitigação; a garantia de isolamento vem da porta de isolamento com adaptador por sistema (decisão 005, seção 9): na v1, adaptador macOS implementado; Windows e Linux são mitigação até receberem adaptadores.
-- **Nenhum comando de push nem de abertura de PR** no código (CA5, regra inegociável 1). Revisão confere por busca.
-
----
-
-## 8. Esteira de build — Azure Pipelines, 3 sistemas desde cedo (requisito 6, CA22)
-
-**Provedor:** Azure Pipelines (agentes Microsoft-hosted e/ou self-hosted).
-
-**Motivo:** o primeiro adaptador de hospedagem/esteira é Azure DevOps (decisão 002); usar Azure Pipelines mantém o ecossistema do piloto. O desenho não acopla o produto ao Azure (decisão 003): a esteira só constrói e testa; o app não depende da esteira para rodar.
-
-**Configuração (`azure-pipelines.yml`):**
-
-- **Matriz de sistemas:** macOS (macOS-latest), Windows (windows-latest), Linux (ubuntu-latest). Compilar e rodar testes do núcleo nos 3 desde cedo (CA22).
-- **Jobs:**
-  1. `build-test-matrix`: matriz `vmImage` nos 3 SO. Steps: instalar Rust (rustup stable), `cargo build --release`, `cargo test` (núcleo, com adaptadores falsos), `cargo-deny` (licenças, seção 8.2), build do front (Vite) e build do Tauri (`cargo tauri build`).
-  2. `sign-and-package` (somente macOS na v1): assinatura do `.dmg` e notarização (seção 9).
-- **Gatilho:** push e PR na branch principal.
-- **Self-hosted vs Microsoft-hosted:** começar com Microsoft-hosted (sem infra para manter, regra inegociável 1: sem servidor 24h). Migrar para self-hosted apenas se houver necessidade de keyring/cofre ou assinatura de código em macOS que exija chave local protegida.
-- **Quebra cedo:** qualquer falha de compilação ou teste em qualquer um dos 3 SO bloqueia o merge. Funcionalidade que só existe no Mac fica atrás de trait com adaptador "não suportado" nos outros SO (CA22, decisão 005).
+- O banco nunca guarda valor de credencial; só `tipo` e `local`. O valor fica no cofre do sistema via `keyring`. Nunca em arquivo, nunca em linha de comando (argumento de processo é legível por outros processos do mesmo usuário) e nunca lido de variável de ambiente herdada: a única passagem permitida é o app injetá-lo no ambiente limpo do filho, no instante da chamada.
+- Na fatia 1 o app não guarda credencial de provedor: usa `az login` (sessão do dev) e o login normal do Claude Code, feito no diretório de configuração do app (regra 3, decisão 001). O app nunca herda variável de credencial de provedor do próprio ambiente (CA32). O modo endereço e chave (decisão 008), em que o app guarda no cofre a chave cadastrada pelo dev e define as variáveis de endereço e de chave do adaptador, entra na fatia 2.
+- Na v1 não há segredos de assinatura: não há assinatura nem notarização. Chaves de assinatura e notarização só entram na fase de lançamento.
+- Segredos do produto (chave de licença futura) nunca entram no repositório nem no app.
+- Filtro de segredos: logs de CI são filtrados antes de qualquer envio a um provedor, oficial ou cadastrado pelo dev (CA2, regra 6).
 
 ---
 
-## 9. Checagem de licenças — cargo-deny (requisito 7, CA27)
+## 6. Processos filhos e isolamento de worktree
 
-- **Ferramenta:** `cargo-deny`.
-- **Regras:** bloquear licenças GPL e AGPL (copyleft forte) no binário distribuído (CA27, decisão 006). O produto é proprietário/código fechado (decisão 006).
-- **Integração na esteira:** step no job `build-test-matrix` (`cargo deny check`) que falha o build se encontrar licença incompatível. Relatório gerado como artefato do pipeline.
-- **Escopo:** todas as dependências diretas e transitórias do crate do núcleo e dos crates do Tauri/front.
+### 6.1. Chamada do `git`
+
+O núcleo invoca `git` por `tokio::process::Command`, com argumentos em vetor, sem shell e sem concatenação (CA21). O `current_dir` é limitado ao worktree.
+
+- `git worktree add <worktree_dir> <commit>`: cria o worktree isolado.
+- `git branch <nome>`: cria branch local.
+- `git commit -m "<mensagem>"`: commit local, sem push. É feito pelo app, não pelo modelo.
+
+Não há push nem abertura de PR no código (CA5, regra 1). A revisão confere por busca.
+
+### 6.2. Chamada do CLI `claude` (Claude Code)
+
+O núcleo invoca `claude` por `tokio::process::Command`, com `current_dir` no worktree, `env_clear()` e só as variáveis da lista explícita (mínimo: `PATH`, e as que o diretório de configuração exigir), sem nenhuma variável de credencial herdada do ambiente do app. No modo endereço e chave (fatia 2) o adaptador acrescenta as variáveis de endereço e de chave daquele projeto, cujos nomes pertencem ao adaptador e nunca ao arquivo de configuração, com o valor da chave lido do cofre no instante da chamada. O perfil de rede do sandbox é derivado do modo de autenticação (ADR seção 8.1), não fixo no adaptador.
+
+**Opções confirmadas por `claude --help` e pelo spike de 2026-11-18 (versão 2.1.312).** Vetor de argumentos, sem shell, um argumento por item:
+
+- `-p`
+- `--output-format json`
+- `--permission-mode acceptEdits`
+- `--tools <lista mínima de ferramentas de arquivo>` (sem Bash, sem web; nomes exatos a confirmar no spike D)
+- `--strict-mcp-config` (sem MCP)
+- `--max-budget-usd <valor>`
+- `--no-session-persistence`
+- `--add-dir <diretório>` (se necessário)
+- `--setting-sources` e `--settings` (se necessário)
+
+**`--permission-mode`:** o spike mostrou que `acceptEdits` e `auto` editam arquivos e que `dontAsk` NEGA as edições. Padrão do app: `acceptEdits`. `bypassPermissions` e `--dangerously-skip-permissions` nunca são usados.
+
+**`--tools`:** um nome de ferramenta inválido não gera erro visível. O app valida os nomes da lista contra os nomes conhecidos e confere na resposta quais ferramentas ficaram ativas (CA29).
+
+**`--max-budget-usd`:** é uma medida do próprio Claude Code e vale como melhor esforço. Não há garantia de que um endereço cadastrado pelo dev a respeite, então o controle duro de consumo é a contagem de chamadas e de tentativas feita pelo app (CA35, ADR seção 7).
+
+**`--restricted`:** confina Read, Edit e Write ao diretório de trabalho, mas NÃO confina Bash, e falhou a autenticação no ambiente do dono. Não é usado como mecanismo de isolamento; o isolamento vem do Seatbelt. Reavaliar no spike D se pode ser somado sem quebrar o login.
+
+**Configuração dedicada:** o app chama o `claude` com um diretório de configuração próprio na pasta de dados do app, para o filho não herdar MCP, plugins, hooks e variáveis pessoais do dev (isso travava o `claude` dentro do sandbox no spike). O dev faz o login normal do Claude Code nesse diretório uma vez. O mecanismo exato (variável de ambiente ou opção do CLI) e o funcionamento do login nesse diretório são confirmados no spike D (CA32).
+
+**Escopo:** o diretório de trabalho do processo filho é convenção, não isolamento. A mitigação forte vem do adaptador de isolamento do macOS (Seatbelt), válida somente após o teste CA9 passar (ADR seções 8.1 e 8.2). Windows e Linux só têm mitigação até receberem seus adaptadores.
+
+**Tempo limite:** o app impõe tempo limite e encerra o processo filho que não responde (CA12).
+
+**Versão:** verificar `claude --version` e as opções na instalação, pois podem mudar entre versões. Nenhuma opção é usada sem essa conferência.
 
 ---
 
-## 10. Distribuição v1 (requisito 8)
+## 7. Esteira de build: GitHub Actions, matriz macOS, Windows e Linux
 
-- **Instalador v1:** `.dmg` simples para macOS.
-- **Atualização automática:** incluída na v1.
-- **Fora da v1:** notarização completa, instaladores Windows (`.msi`) e Linux (`.deb`/`.rpm`/AppImage). Estes entram quando o produto for lançado para outros SO.
-- **Escolha entre plugin do Tauri e Sparkle:** **plugin de atualização do Tauri** (`@tauri-apps/plugin-updater`).
-  - **Justificativa:** o Tauri já oferece um plugin oficial de atualização multiplataforma que funciona com o próprio binário do Tauri; não adiciona dependência externa do macOS (como o Sparkle, que é exclusivo do macOS e exigiria um segundo mecanismo para Windows/Linux no futuro). Como o desenho é multiplataforma desde já (decisão 005), usar um mecanismo único que funcione nos 3 SO é superior a escolher o Sparkle (apenas macOS) e ter que trocar depois. Notificação de atualização via evento Tauri para a janela.
-- **Assinatura e notarização:** a assinatura do `.dmg` é feita na esteira (job `sign-and-package`). A notarização completa da Apple fica fora da v1 (requisito 8), mas a estrutura para assinar já existe.
+**Provedor:** GitHub Actions (o repositório está no GitHub). Azure Pipelines não constrói o produto.
+
+**Arquivo:** `.github/workflows/build.yml`.
+
+- Matriz: macOS (macos-latest), Windows (windows-latest), Linux (ubuntu-latest). Compilar e testar o núcleo nos 3 sistemas desde cedo (CA22).
+- Job Linux: instala as dependências de sistema do Tauri (webkit2gtk, libssl etc.) antes de compilar.
+- Job `build-test-matrix`: instala Rust com a versão do `rust-toolchain.toml` (número fixado), `cargo build --release`, `cargo test` (adaptadores falsos), `cargo deny check`, build do front (Vite) e build do Tauri (`cargo tauri build`).
+- Gatilho: push e PR na branch principal.
+- Agentes hospedados do GitHub bastam na v1.
+- Falha em qualquer um dos 3 sistemas bloqueia o merge. O que só existe no Mac fica atrás de trait com adaptador "não suportado" nos outros.
 
 ---
 
-## 11. Estrutura de crates (proposta) (requisito 9)
+## 8. Checagem de licenças: cargo-deny
+
+- Bloqueia GPL e AGPL no binário distribuído (CA27, decisão 006). O produto é proprietário.
+- Step `cargo deny check` no job `build-test-matrix`; falha o build se houver licença incompatível. Relatório como artefato.
+- Escopo: todas as dependências, diretas e transitivas, de `core`, `adapters`, `src-tauri` e do front.
+
+---
+
+## 9. Distribuição v1
+
+- `.dmg` simples para macOS, uso do dono.
+- Sem assinatura e sem notarização na v1; não há job de assinatura nem segredos de assinatura.
+- Atualização automática fora da v1 (conflita com CA25): sem plugin de updater e sem aviso de atualização.
+- Instaladores Windows (`.msi`) e Linux (`.deb`, `.rpm`, AppImage), assinatura e notarização ficam para a fase de lançamento, com a conta de desenvolvedor Apple.
+
+---
+
+## 10. Estrutura de crates (proposta)
 
 ```
 squad-bots/
 ├── crates/
-│   ├── core/              # Núcleo: traits (portas), entidades, regras de negócio, adaptadores falsos (teste)
-│   ├── adapters/
-│   │   ├── azure/         # Adaptador Azure DevOps (az pipelines/repos)
-│   │   ├── claude/        # Adaptador CLI Claude Code
-│   │   ├── keyring/       # Adaptador de cofre de credenciais (keyring)
-│   │   ├── storage/       # Adaptador SQLite embutido (armazenamento local)
-│   │   ├── isolation/     # Adaptador de isolamento por SO (macOS na v1)
-│   │   └── notification/  # Adaptador de notificação (app + sistema)
-│   ├── tauri-core/        # Comandos Tauri, bridge janela ↔ núcleo, eventos Tauri
-│   └── tauri-app/         # Crate principal do app Tauri (janela, front estático, bandeja)
-├── src-tauri/             # Config Tauri (tauri.conf.json), capabilities, plugins
-├── front/                 # SPA React + Vite (TypeScript, Tailwind, TanStack Query, Zustand)
-├── azure-pipelines.yml    # Esteira (matriz 3 SO)
-└── Cargo.toml             # Workspace Rust
+│   ├── core/       # traits (portas), entidades, regras, adaptadores falsos (teste)
+│   └── adapters/   # um crate com módulos: azure, claude_code, keyring, storage, isolation, notification (separar depois, se precisar)
+├── src-tauri/      # app Tauri (janela, comandos, eventos, bandeja), capabilities
+├── front/          # SPA React + Vite (TypeScript)
+├── .github/workflows/build.yml
+├── Cargo.toml      # workspace
+└── rust-toolchain.toml
 ```
 
-**Regras de dependência (portas e adaptadores, ADR seção 2):**
-- `core` não depende de nenhum adaptador.
-- `adapters/*` dependem de `core` (implementam as traits).
-- `tauri-core` depende de `core` e expõe comandos para a janela.
-- `tauri-app` depende de `tauri-core` e dos adaptadores ativos (injeção manual na inicialização).
+- `core` não depende de adaptador. `adapters` depende de `core`. `src-tauri` depende dos dois, expõe comandos e injeta as implementações na inicialização.
+- Não existem crates `tauri-core` nem `tauri-app` separados na fatia 1.
 
 ---
 
-## 12. Formato de configuração (requisito 9)
+## 11. Formato de configuração
 
-- **Arquivo local** (sem segredos), por projeto (decisão 003): `projeto.toml` ou `projeto.json` dentro da pasta de dados do app (não dentro do clone do dev).
-- Conteúdo: `nome`, `id`, `hospedagem` (tipo Azure DevOps + organização/projeto), `repositorios` (caminho_local, pipelines, branches monitoradas), `intervalo_prs`, `intervalo_run`, `limite_espera_run`, `teto_tentativas`, `comando_verificacao` (opcional), `memoria` (opcional, pode ficar vazio), `agents` (lista com provedor e modelo).
-- **Sem valores de cliente/empresa fixos no código** (CA18, decisão 003/005): servidor de memória, canais de aviso, nomes vêm de configuração.
-- Serialização com `serde` + `toml` (ou JSON).
-
----
-
-## 13. Armazenamento local (requisito 9)
-
-- **Pasta de dados do app** (Tauri `app_data_dir`): banco SQLite (`estado.db`), histórico de ocorrências, worktrees criados, logs locais filtrados.
-- **Nunca dentro do clone do dev** (requisito 1, espec 001).
-- Estado e histórico ficam locais, nunca em servidor do produto (regra inegociável 1 e 5, decisão 004/005).
+- Arquivo local sem segredos, por projeto (decisão 003): `projeto.toml` na pasta de dados do app.
+- Formato: TOML.
+- Chaves: `nome`, `id`, `hospedagem` (tipo Azure DevOps, organização e projeto), `repositorios` (caminho_local, pipelines, branches monitoradas), `intervalo_prs`, `intervalo_run`, `limite_espera_run`, `teto_tentativas`, `limite_diario_chamadas_modelo` (100 por projeto por dia; obrigatório no modo endereço e chave), `variaveis_ambiente_filho` (lista explícita das variáveis repassadas ao processo filho; CA31), `comando_verificacao` (opcional), `memoria` (opcional), `agents` (lista com provedor, modo de autenticação e modelo). No modo endereço e chave, o projeto guarda o endereço e uma referência à entrada do cofre, nunca o valor da chave, e nunca o nome da variável de ambiente, que pertence ao adaptador.
+- O diretório de configuração do `claude` fica na pasta de dados do app, gerenciado pelo app (não é uma chave editável do projeto).
+- Nenhum valor de cliente ou empresa fixo no código (CA18). O endereço do provedor é configuração do usuário, nunca constante do produto.
+- Serialização com `serde`.
 
 ---
 
-## 14. Núcleo em segundo plano com janela fechada (requisito 9)
+## 12. Armazenamento local
 
-- **Bandeja do sistema (system tray):** o ícone permanece na bandeja quando a janela é fechada. O núcleo continua acompanhando PRs e esteiras (CA20, espec 001 item 5; decisão 004).
-- **Encerramento explícito:** só fecha de verdade quando o dev escolhe sair (bandeja → Sair). Fechar a janela apenas minimiza para a bandeja.
-- **Janela reaberta:** o núcleo re-sincroniza estado (PRs concluídas enquanto o app esteve fechado, CA14).
-- **Implementação:** crate `tauri-app` usa o plugin de bandeja do Tauri; o núcleo roda no crate `core` independente da janela, acionado por timers/intervalos (espec 001 itens 2 e 3).
+- Pasta de dados do app: banco `estado.db`, histórico de ocorrências, worktrees criados, diretório de configuração do `claude`, logs locais filtrados.
+- Nunca dentro do clone do dev. Estado e histórico ficam locais, nunca em servidor do produto (regras 1 e 5, decisões 004 e 005).
 
 ---
 
-## 15. Interface recebe avisos (requisito 9)
+## 13. Núcleo em segundo plano com janela fechada
 
-- **Comandos Tauri (`invoke`):** janela → núcleo (ex: listar projetos, ligar/desligar agent, ver detalhes de ocorrência).
-- **Eventos Tauri (`emit`):** núcleo → janela (ex: nova ocorrência, run falhou, correção aplicada, teto atingido, notificação do sistema).
-- **Notificação do sistema:** quando disponível, notificação nativa do SO (espec 001 seção 4; Slack fica para segunda etapa, decisão 002).
-- **Estados da ocorrência:** `PR_ACOMPANHADA`, `AGUARDANDO_RUN`, `RUN_EM_ANDAMENTO`, `RUN_OK`, `DIAGNOSTICANDO`, `CORRIGIDA_LOCAL`, `NAO_CORRIGIVEL`, `TETO_ATINGIDO`, `DESCARTADA` (espec 001 seção 4).
-
----
-
-## 16. Estratégia de testes com adaptador falso (requisito 9, CA19)
-
-- **CA19:** o núcleo fala com hospedagem, provedor de IA, notificação e armazenamento por interfaces (traits). Existe teste do fluxo de correção com adaptador falso no lugar do Azure e do `claude`.
-- **Adaptador falso de Azure:** implementa a trait de hospedagem/esteira; simula `az repos pr` (PRs concluídas), `az pipelines runs` (run ok/falha), logs de CI com segredos injetados (para testar o filtro, CA2).
-- **Adaptador falso de `claude`:** implementa a trait de provedor de IA; simula respostas do agent devops (`CORRIGIVEL`/`NAO_CORRIGIVEL`, diff de correção) sem chamar o modelo real.
-- **Teste de isolamento (CA9):** tentativa de acesso fora do worktree é bloqueada/rastreada.
-- **Teste de filtro de segredos:** amostras de tokens, chaves e connection strings não passam para o modelo nem são gravadas (CA2).
-- **Execução:** `cargo test` nos 3 SO na esteira (CA22).
+- Bandeja do sistema: o ícone permanece quando a janela fecha e o núcleo continua acompanhando PRs e esteiras (CA20).
+- Só encerra quando o dev escolhe Sair na bandeja; fechar a janela apenas a esconde.
+- Ao reabrir a janela, o núcleo re-sincroniza o estado (PRs concluídas com o app fechado).
+- O núcleo roda no crate `core`, independente da janela, acionado por timers.
 
 ---
 
-## 17. Riscos e mitigações
+## 14. Interface recebe avisos
+
+- `invoke`: janela para núcleo (listar projetos, ligar ou desligar agent, ver ocorrência).
+- `emit`: núcleo para janela (nova ocorrência, run falhou, correção aplicada, teto atingido, notificação).
+- Notificação nativa do sistema, quando disponível.
+- Estados da ocorrência: `PR_ACOMPANHADA`, `AGUARDANDO_RUN`, `RUN_EM_ANDAMENTO`, `RUN_OK`, `DIAGNOSTICANDO`, `CORRIGIDA_LOCAL`, `NAO_CORRIGIVEL`, `TETO_ATINGIDO`, `DESCARTADA`.
+
+---
+
+## 15. Estratégia de testes com adaptador falso
+
+- Teste do fluxo de correção com adaptador falso no lugar do Azure e do `claude` (CA19).
+- Falso de Azure: simula PRs concluídas, runs ok ou com falha e logs de CI com segredos injetados (testa o filtro, CA2).
+- Falso de `claude`: simula `CORRIGIVEL` e `NAO_CORRIGIVEL` e o diff, sem chamar o modelo.
+- Teste de isolamento (CA9): acesso fora do worktree, `../` e link simbólico para fora são bloqueados.
+- Teste de rede (CA28): porta 80 e outras portas falham; no modo login oficial só a 443 conecta. Na fatia 2, o modo loopback também recusa uma segunda porta de loopback.
+- Teste do filtro de segredos: amostras não chegam ao modelo nem são gravadas (CA2).
+- Teste do ambiente do filho (CA31 e CA32): variáveis sentinela, inclusive de credencial de provedor, não chegam ao processo filho em nenhum modo.
+- Fatia 2: teste de que a chave cadastrada não aparece em arquivo, banco, log, aviso nem linha de comando (CA33), e teste com provedor falso que ignora o orçamento informado ao CLI, confirmando que teto e limite diário continuam valendo (CA35).
+- `cargo test` nos 3 sistemas na esteira.
+
+---
+
+## 16. Riscos e mitigações
 
 | Risco | Mitigação |
 |-------|-----------|
-| Time sem expertise Rust (curva de ramp-up) | Decisão 004 já fixa Rust; investir em treinamento inicial e revisão focada em `unwrap` em produção, erro tratado, processos sem concatenação de texto (ADR decisão 004, consequências). |
-| Tauri 2.x ainda jovem (lançado 2024) | Ecossistema já maduro o suficiente para desktop; plugins oficiais (updater, keyring via crate, notificação, bandeja). |
-| Isolamento apenas mitigação em Windows/Linux na v1 | Decisão 005 aceita isso explicitamente; adaptadores Windows/Linux entram depois pela mesma interface (trait). |
-| Licenças GPL/AGPL no binário | `cargo-deny` na esteira, bloqueante (CA27). |
-| Atualização automática sem notarização na v1 | Plugin do Tauri para atualização; notarização completa entra quando o produto for lançado para o público (decisão 006: trial entra em fatia própria antes do lançamento público). |
-| `claude` ou `az` deslogado/expirado | Aviso claro, não loop (CA12, espec 001 item 5). |
+| Curva de Rust | Decisão 004 fixa Rust; revisão focada em `unwrap` em produção, erros tratados e processos sem concatenação de texto. |
+| Tauri 2.x relativamente novo | Plugins oficiais cobrem bandeja e notificação; manter a versão fixada. |
+| Isolamento só mitigação em Windows e Linux na v1 | Decisão 005 aceita; adaptadores entram depois pela mesma porta. |
+| Licenças GPL ou AGPL no binário | `cargo-deny` bloqueante na esteira (CA27). |
+| `claude` ou `az` deslogado, expirado ou sem resposta | Aviso claro, tempo limite, sem loop (CA12). |
+| Opções do `claude` mudarem | Confirmadas na 2.1.312; conferir a versão instalada. |
+| `--tools` com nome inválido passa em silêncio | O app valida os nomes e confere as ferramentas ativas na resposta (CA29). |
+| Diretório de configuração dedicado ainda não validado com login e sandbox | Spike D antes da implementação do adaptador do `claude` (CA32). |
+| Rede: só filtro por porta no Seatbelt | Aceito na v1 pelo dono nos modos login oficial e endereço remoto (CA28); mitigado por modelo sem Bash e sem web, ambiente limpo e revisão do diff. Proxy com lista de domínios (testado no spike) no lançamento. No modo loopback a rede do filho já fica fechada. |
+| Teto por dólar não garantido por endereço cadastrado | `--max-budget-usd` é medida do Claude Code; um endereço cadastrado pode ignorá-lo. O controle duro passa a ser a contagem de chamadas e de tentativas pelo app (CA35); `limite_diario_chamadas_modelo` obrigatório nesse modo. |
+| Gateway cadastrado vê o conteúdo enviado ao modelo | Aviso explícito com confirmação no cadastro e endereço visível na tela do projeto (CA34); filtro de segredos continua obrigatório (CA2, regra 6). |
+| `sandbox-exec` (Seatbelt) obsoleto na Apple | Funciona hoje e pode mudar; não cobre falha do SO nem fuga do sandbox; acompanhar a Apple e prever adaptador alternativo. |
+
+---
+
+## 17. Dependências do TSR com o ADR vigente
+
+- Isolamento no macOS é mitigação forte via Seatbelt, válida somente após o teste CA9 passar (ADR seção 8.2). O spike de 2026-11-18 passou o teste de arquivos.
+- Rede do processo filho: perfil derivado do modo de autenticação (ADR seção 8.1). No modo login oficial, TCP 443 mais DNS, limite aceito pelo dono (CA28).
+- O processo filho recebe só as variáveis de uma lista explícita por projeto (CA31, ADR seção 8.3) e nunca credencial herdada do ambiente do app (CA32).
+- Limite diário de chamadas ao modelo: 100 por projeto por dia, contado pelo app e válido nos dois modos (ADR seção 7, CA35).
+- Critérios citados vão até CA35 (CA33 a CA35 definidos na decisão 008 e na spec 001 v6, implementação na fatia 2).
 
 ---
 
@@ -242,12 +260,24 @@ squad-bots/
 
 | Fase | Escopo | Stack relevante |
 |------|--------|-----------------|
-| **Fatia 1 (v1, agora)** | Devops vigilante, projeto piloto, Azure, macOS apenas | Rust + Tauri 2.x + React/Vite SPA + SQLite + keyring + `.dmg` + atualização Tauri |
-| **Fatia 2** | Modo sob demanda por projeto, agentes de outras áreas | Mesmo stack; novos adaptadores (GitHub, GitLab) por trait |
-| **Fatia 3+** | Outros provedores de IA, modelo reserva, trial/licença | Mesmo stack; adaptador de licença como porta (decisão 006); notarização e instaladores Windows/Linux |
+| **Fatia 1 (v1, agora)** | Devops vigilante, Azure, macOS, só o modo login oficial | Rust + Tauri 2.x + React/Vite + SQLite + keyring + `.dmg` + GitHub Actions (3 sistemas) |
+| **Fatia 2** | Modo sob demanda por projeto, agents de outras áreas, modo endereço e chave e modelo reserva | Mesmo stack; uso efetivo do cofre; sem GitHub nem GitLab |
+| **Fatia 3** | Adaptadores GitHub e GitLab | Mesmo stack; novos adaptadores por trait |
+| **Depois** | Trial, licença, instaladores Windows e Linux, assinatura e notarização, proxy com filtro de domínio, lançamento | Adaptador de licença como porta (decisão 006); `.dmg` assinado e notarizado |
 
 ---
 
 ## 19. Conclusão
 
-O stack recomendado é **Rust + Tauri 2.x** para o núcleo e a janela, com **React + Vite (SPA)** como front da janela, **SQLite embutido** na pasta de dados do app, **keyring** para cofre de credenciais, **`tokio::process`** (sem `clap`) para chamar `git` e `claude` restritos ao worktree, **Azure Pipelines** com matriz de 3 sistemas desde cedo, **cargo-deny** bloqueando GPL/AGPL, e distribuição v1 como `.dmg` para Mac com atualização via plugin do Tauri (não Sparkle). Tudo compatível com o ADR de portas e adaptadores, as regras inegociáveis e os critérios CA1–CA27.
+Rust + Tauri 2.x para núcleo e janela, React + Vite (SPA) no front, SQLite embutido (`rusqlite`), TOML para configuração, `keyring` para o cofre, `tokio::process` (sem `clap`, com ambiente limpo) para chamar `git` e `claude` restritos ao worktree, GitHub Actions com matriz de 3 sistemas, `cargo-deny` bloqueando GPL e AGPL, e distribuição v1 como `.dmg` sem assinatura, sem notarização e sem atualização automática. Compatível com o ADR, as regras inegociáveis e os critérios CA1 a CA35.
+
+---
+
+## 20. Histórico
+
+- Criação (tech-lead): stack, estrutura de crates, esteira GitHub Actions, distribuição `.dmg`, roadmap em fatias.
+- Revisão do dono: remoção de conteúdo interno e da matriz de decisão; chamada do `claude` por vetor de argumentos com opções confirmadas; roadmap na ordem do dono; v1 sem assinatura nem notarização; alinhamento com o ADR (CA28 a CA31).
+- Consolidação do revisor: nome do provedor corrigido para Claude Code; isolamento descrito como convenção mais Seatbelt validado pelo CA9; chaves `limite_diario_chamadas_modelo` e `variaveis_ambiente_filho` incluídas na configuração.
+- 2026-11-17: aprovado pelo dono. Status "aprovado".
+- 2026-11-18: revisão da seção 6.2 após o spike, com decisões do dono: `acceptEdits` no lugar de `dontAsk`; modelo sem Bash; `--restricted` não usado como isolamento; diretório de configuração dedicado e login normal; CA28 como TCP 443 mais DNS; Rust fixado em 1.100.0; CA32 incluído.
+- 2026-12-04: decisão 008 aprovada pelo dono. Seção 5 passa a proibir chave em arquivo e em linha de comando e a prever o modo endereço e chave na fatia 2; seção 6.2 descreve as variáveis construídas pelo adaptador, o perfil de rede derivado do modo e o `--max-budget-usd` como melhor esforço; seção 11 ganha `modo de autenticação`, endereço e referência ao cofre; seção 15 ganha os testes de CA33 e CA35; seção 16 ganha os riscos de teto não garantido e de gateway que vê o conteúdo; seção 17 passa a citar CA35; roadmap da fatia 2 inclui o modo endereço e chave.
