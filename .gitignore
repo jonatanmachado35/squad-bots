@@ -1,0 +1,6 @@
+# Marcador de escopo do ai-memory local, só desta máquina
+.ai-memory.toml
+# macOS
+.DS_Store
+# Rust (build)
+target/
