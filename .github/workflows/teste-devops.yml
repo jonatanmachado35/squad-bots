@@ -1,0 +1,155 @@
+# Esteira DEDICADA ao teste do agent devops. Ela existe para ser
+# QUEBRADA DE PROPÓSITO, e não para validar código nenhum.
+#
+# ─────────────────────────────────────────────────────────────────────────
+# POR QUE ESTE ARQUIVO EXISTE, SEPARADO DO build.yml
+# ─────────────────────────────────────────────────────────────────────────
+# O projeto usado para exercer o devops de ponta a ponta é o próprio
+# repositório do produto (decisão 002, revisão de 2026-12-07, item 5). O
+# aceite da fatia 1 exige quebrar uma esteira de propósito, para que o
+# agent detecte a falha, leia o log, diagnostique e prepare a correção.
+#
+# Se a esteira quebrada fosse a `build.yml`, o produto ficaria SEM PORTÃO
+# DE QUALIDADE exatamente durante o aceite, que é a hora em que mais
+# código está entrando. Daí a separação, que é física e não de disciplina:
+#
+#   build.yml          portão de qualidade das PRs    NUNCA é quebrado
+#   teste-devops.yml   cobaia do aceite               feito para quebrar
+#
+# ESTE FLUXO NUNCA É PORTÃO DE QUALIDADE. Ele não compila, não testa e não
+# checa licença. Uma execução verde aqui não diz nada sobre o código, e uma
+# execução vermelha aqui não significa que o produto está quebrado — só
+# que o marcador de falha está ligado. Quem julga o código é a `build.yml`.
+#
+# ─────────────────────────────────────────────────────────────────────────
+# COMO O DONO QUEBRA ESTE FLUXO DE PROPÓSITO
+# ─────────────────────────────────────────────────────────────────────────
+# Há dois caminhos, e eles servem a situações diferentes.
+#
+# 1. PELO ARQUIVO MARCADOR, que é o caminho do teste de ponta a ponta.
+#    Numa branch de teste, crie o arquivo `QUEBRAR-ESTEIRA` na raiz e dê
+#    push:
+#
+#        git switch -c teste/quebra-01 dev
+#        echo "motivo da quebra" > QUEBRAR-ESTEIRA
+#        git add QUEBRAR-ESTEIRA && git commit -m "test: quebra a esteira de teste"
+#        git push -u origin teste/quebra-01
+#
+#    A execução falha, e falha de um jeito que deixa rastro no log para o
+#    agent ler. Para voltar ao verde, apague o arquivo e dê push de novo.
+#    Este é o caminho do aceite porque a quebra fica NO COMMIT: a execução
+#    é reproduzível, e o agent tem um commit concreto a partir do qual
+#    criar a branch de correção.
+#
+# 2. PELO DISPARO MANUAL, que é o caminho do teste rápido.
+#    Acione o fluxo à mão e marque a opção de falhar. Útil para conferir
+#    gatilho e permissão sem precisar de commit, mas NÃO serve ao aceite:
+#    não há commit que represente a quebra.
+#
+# O arquivo marcador está no `.gitignore`, de propósito: ele só deve
+# existir numa branch de teste, nunca chegar a `dev` nem a `main` por
+# descuido de um `git add` largo. Numa branch de teste, acrescente-o com
+# `git add -f QUEBRAR-ESTEIRA`.
+
+name: teste-devops
+
+on:
+  # SOMENTE branches de teste. Esta restrição é a parte que a revisão
+  # confere: se este fluxo disparar em `dev` ou em `main`, a separação que
+  # protege o portão de qualidade virou enfeite. Não há `pull_request`
+  # aqui, e isso também é deliberado — uma PR de uma branch `teste/**`
+  # para `dev` não deve acionar a cobaia.
+  push:
+    branches:
+      - 'teste/**'
+  workflow_dispatch:
+    inputs:
+      falhar:
+        description: 'Falhar de propósito nesta execução'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: teste-devops-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  marcador:
+    name: verifica o marcador de falha
+    # Linux é o runner mais barato dos três, e este fluxo não tem nada
+    # específico de sistema: ele só lê um arquivo.
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Clonar o repositório
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Guarda de segurança, e não redundância do gatilho. O gatilho acima
+      # já restringe a `teste/**`, mas um `workflow_dispatch` pode ser
+      # acionado a partir de qualquer referência pela interface do
+      # provedor. Sem esta checagem, alguém poderia disparar a cobaia
+      # apontando para `main`. Falhar aqui é melhor que rodar no lugar
+      # errado.
+      - name: Recusar execução fora de uma branch de teste
+        env:
+          REFERENCIA: ${{ github.ref }}
+        run: |
+          echo "Referência desta execução: $REFERENCIA"
+          case "$REFERENCIA" in
+            refs/heads/teste/*)
+              echo "OK: branch de teste."
+              ;;
+            *)
+              echo "::error::Este fluxo roda somente em branches 'teste/**'." \
+                   "Recebido: $REFERENCIA. O portão de qualidade das PRs é o" \
+                   "fluxo 'build', que nunca deve ser quebrado de propósito."
+              exit 1
+              ;;
+          esac
+
+      # O corpo do teste. Duas condições de falha, uma por caminho descrito
+      # no cabeçalho. A mensagem de falha é escrita para ser LIDA PELO
+      # AGENT: ela diz o que falhou e por quê, em texto comum, porque é
+      # justamente esse log que o devops vai buscar, filtrar e diagnosticar.
+      - name: Falhar se o marcador existir
+        env:
+          FALHAR_MANUAL: ${{ inputs.falhar }}
+        run: |
+          MARCADOR="QUEBRAR-ESTEIRA"
+          QUEBROU=0
+          MOTIVO=""
+
+          if [ -f "$MARCADOR" ]; then
+            QUEBROU=1
+            MOTIVO="o arquivo marcador '$MARCADOR' existe neste commit"
+            echo "Conteúdo do marcador:"
+            # `head -c` limita o que vai ao log: o marcador é um arquivo que
+            # alguém escreve à mão, e um arquivo grande só poluiria o log que
+            # o agent vai ler.
+            head -c 2000 "$MARCADOR" || true
+            echo
+          fi
+
+          if [ "$FALHAR_MANUAL" = "true" ]; then
+            QUEBROU=1
+            if [ -n "$MOTIVO" ]; then
+              MOTIVO="$MOTIVO, e o disparo manual pediu falha"
+            else
+              MOTIVO="o disparo manual pediu falha"
+            fi
+          fi
+
+          if [ "$QUEBROU" -eq 1 ]; then
+            echo "::error::FALHA DELIBERADA DA ESTEIRA DE TESTE: $MOTIVO." \
+                 "Esta esteira existe para ser quebrada; ela não é o portão" \
+                 "de qualidade do produto e não diz nada sobre o código."
+            exit 1
+          fi
+
+          echo "Nenhum marcador e nenhum pedido de falha: esteira de teste verde."
+          echo "Para quebrá-la, crie o arquivo '$MARCADOR' na raiz (com"
+          echo "'git add -f', porque ele está no .gitignore) ou use o disparo"
+          echo "manual marcando a opção de falhar."
