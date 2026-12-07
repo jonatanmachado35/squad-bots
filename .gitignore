@@ -15,6 +15,9 @@ WixTools/
 *.AppImage
 *.deb
 *.rpm
+# Relatório do cargo-deny, criado pelo passo da esteira e por quem roda o
+# mesmo comando localmente
+relatorios/
 # Marcador que quebra a esteira de teste do devops de propósito
 # (.github/workflows/teste-devops.yml). Ignorado para não chegar a `dev`
 # nem a `main` por descuido de um `git add` largo; numa branch de teste,
