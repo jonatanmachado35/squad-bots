@@ -33,7 +33,26 @@ confidence-threshold = 0.8
 
 [bans]
 multiple-versions = "warn"
-wildcards = "allow"
+
+# Dependência declarada com `*` não trava versão e deixa a compilação
+# depender do que o registro servir no dia. Reprovar é o padrão desejado.
+wildcards = "deny"
+
+# Exceção estreita, e somente ela: dependência por **caminho** entre crates
+# deste workspace (`squad_core = { path = "../core" }`) não declara versão,
+# o que o cargo-deny conta como wildcard. Esta opção isenta apenas esse
+# caso; dependência **externa** declarada com `*` continua reprovando.
+#
+# Verificado por teste descartável fora do repositório, com o cargo-deny
+# 0.22.3: acrescentar `once_cell = "*"` a um crate do workspace produz
+# `error[wildcard] ... allow-wildcard-paths is enabled, but does not apply
+# to public crates` e `bans FAILED`, mesmo com esta opção ligada; remover a
+# dependência devolve `bans ok`. Sem a exceção, `wildcards = "deny"`
+# reprovaria de imediato por um falso positivo nos path deps do próprio
+# workspace, e a saída fácil seria desligar a regra inteira — o caminho
+# largo que o dono recusou. Um `deny` que não reprova nada é pior que
+# `allow`, porque parece proteção e não é.
+allow-wildcard-paths = true
 
 [advisories]
 ignore = []
