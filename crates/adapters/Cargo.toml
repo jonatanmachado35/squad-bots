@@ -12,3 +12,9 @@ path = "src/lib.rs"
 
 [dependencies]
 squad_core = { path = "../core" }
+
+# Herda `[workspace.lints.clippy]` da raiz (`unwrap_used`, `expect_used` e
+# `panic` negados). Sem esta seção, aquela do workspace não tem efeito
+# neste crate.
+[lints]
+workspace = true

@@ -7,3 +7,23 @@ edition = "2024"
 rust-version = "1.100"
 license = "LicenseRef-Proprietary"
 publish = false
+
+# `unwrap`, `expect` e `panic!` em caminho de produção são erro, não aviso
+# (decisão 004 marcou isso como ponto de revisão; critério de pronto da T2).
+#
+# POR QUE AQUI, E NÃO NO `-D warnings` DA ESTEIRA: os três lints pertencem
+# ao grupo `restriction` do clippy e são **allow por padrão**. `cargo clippy
+# -- -D warnings` só promove a erro o que já é aviso, então ele NÃO pega
+# nenhum dos três — um `.parse::<u32>().unwrap()` em produção passava com
+# saída 0 antes desta configuração. É preciso negá-los explicitamente.
+#
+# Em código de TESTE os três são legítimos, e a liberação está no
+# `clippy.toml` da raiz (`allow-unwrap-in-tests` e as duas irmãs). Sem esse
+# arquivo, os três reprovariam também dentro de `#[cfg(test)]`.
+#
+# Cada membro do workspace precisa de `[lints] workspace = true` no seu
+# próprio manifesto: sem isso, esta seção não tem efeito nenhum.
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
