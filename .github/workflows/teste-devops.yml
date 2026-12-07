@@ -32,11 +32,26 @@
 #
 #        git switch -c teste/quebra-01 dev
 #        echo "motivo da quebra" > QUEBRAR-ESTEIRA
-#        git add QUEBRAR-ESTEIRA && git commit -m "test: quebra a esteira de teste"
+#        git add -f QUEBRAR-ESTEIRA
+#        git commit -m "test: quebra a esteira de teste"
 #        git push -u origin teste/quebra-01
 #
+#    O `-f` do `git add` NÃO é opcional e não é preciosismo: o marcador
+#    está no `.gitignore` (ver o fim deste cabeçalho), então um `git add`
+#    comum FALHA. Se os dois comandos estivessem numa linha com `&&`, o
+#    `commit` nem rodaria, o `push` subiria a branch SEM o marcador, e a
+#    esteira ficaria VERDE num teste cujo objetivo é ficar vermelha — uma
+#    falha silenciosa no exato mecanismo que deveria produzir uma falha.
+#    Por isso os comandos estão em linhas separadas: se o `add` falhar,
+#    você vê o erro antes de dar push.
+#
 #    A execução falha, e falha de um jeito que deixa rastro no log para o
-#    agent ler. Para voltar ao verde, apague o arquivo e dê push de novo.
+#    agent ler. Para voltar ao verde, apague o arquivo, commite a remoção
+#    (`git rm --cached QUEBRAR-ESTEIRA && rm QUEBRAR-ESTEIRA`, ou
+#    `git rm -f QUEBRAR-ESTEIRA`) e dê push de novo — apagar o arquivo da
+#    cópia local sem commitar a remoção não muda o que a esteira vê, que é
+#    o commit.
+#
 #    Este é o caminho do aceite porque a quebra fica NO COMMIT: a execução
 #    é reproduzível, e o agent tem um commit concreto a partir do qual
 #    criar a branch de correção.
