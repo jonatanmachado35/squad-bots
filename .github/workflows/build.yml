@@ -49,8 +49,14 @@ env:
   # Versões dos binários de terceiros, num lugar só: elas aparecem na
   # chave do cache e no comando de instalação, e precisam casar. São as
   # que a T0 verificou na máquina do dono.
+  # Versão EXATA, nunca faixa. `"^2"` entraria na chave do cache como a
+  # string "^2", que não identifica versão nenhuma: uma 2.14 publicada
+  # amanhã satisfaria a faixa e seria instalada, mas a chave continuaria a
+  # mesma e o cache devolveria a 2.13 — ou o contrário, dependendo de quem
+  # escreveu o cache primeiro. Cache tem de ser indexado pelo que ele
+  # guarda.
   VERSAO_CARGO_DENY: 0.22.3
-  VERSAO_CARGO_TAURI: "^2"
+  VERSAO_CARGO_TAURI: 2.13.0
 
 jobs:
   build-test-matrix:
@@ -171,11 +177,73 @@ jobs:
       - name: cargo fmt --check
         run: cargo fmt --check
 
-      # `-D warnings` transforma aviso em erro. É o que pega `unwrap` em
-      # caminho de produção, que a decisão 004 marcou como ponto de
-      # revisão. `--all-targets` inclui testes, exemplos e benchmarks.
+      # `-D warnings` promove a erro o que o clippy já emite como aviso.
+      # `--all-targets` inclui testes, exemplos e benchmarks.
+      #
+      # ATENÇÃO AO QUE ESTE PASSO NÃO FAZ SOZINHO: `-D warnings` **não**
+      # pega `unwrap`, `expect` nem `panic!` em produção. Os três lints
+      # pertencem ao grupo `restriction` do clippy e são allow por padrão,
+      # e `-D warnings` só promove o que já é aviso — não liga lint
+      # desligado. Antes de 2026-12-07 este comentário afirmava o
+      # contrário, e um `.parse::<u32>().unwrap()` em produção passava com
+      # saída 0.
+      #
+      # Quem pega os três é `[workspace.lints.clippy]` no `Cargo.toml` da
+      # raiz, com `unwrap_used`, `expect_used` e `panic` em `deny`, herdado
+      # por `[lints] workspace = true` nos três membros; e o `clippy.toml`
+      # da raiz é o que mantém os três legítimos em código de teste. Este
+      # passo é o que transforma essa configuração em reprovação da esteira.
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
+
+      # Literal de caminho absoluto em código de produção. Não existe lint
+      # do clippy para isso, então é um grep — shell puro, sem dependência
+      # nova, e determinístico.
+      #
+      # O QUE ELE PEGA: literal com `/Users/`, `/home/`, `/private/` ou
+      # uma letra de unidade do Windows (`C:\`) em arquivo `.rs` de
+      # `crates/` ou `src-tauri/src/`. É o caso de alguém fixar o caminho
+      # da própria máquina e a esteira passar porque o runner é Linux (ou
+      # vice-versa), que é precisamente a classe de quebra que o CA22
+      # existe para achar cedo.
+      #
+      # O QUE ELE NÃO PEGA, E PRECISA FICAR DITO: caminho montado por
+      # concatenação, caminho vindo de configuração, caminho relativo
+      # errado, e qualquer coisa fora desses quatro prefixos. Ele pega
+      # literais óbvios e NÃO substitui a revisão por busca, que é da T22.
+      #
+      # A guarda `grep -v` descarta linha que começa com `//`, porque
+      # comentário e documentação citam caminho de propósito (o banco de
+      # estado fica na pasta de dados do app, e explicar isso num
+      # comentário é legítimo). A guarda é por linha e deliberadamente
+      # tosca: ela não entende bloco `/* */` nem string com `//` dentro.
+      # Um literal de produção com `//` antes dele na mesma linha escapa —
+      # aceito, porque a alternativa é um analisador de verdade, que é o
+      # que a revisão humana da T22 faz.
+      - name: Nenhum literal de caminho absoluto no código
+        shell: bash
+        run: |
+          set -uo pipefail
+          PADRAO='(/Users/|/home/|/private/|[A-Za-z]:\\)'
+          ALVOS=()
+          [ -d crates ] && ALVOS+=(crates)
+          [ -d src-tauri/src ] && ALVOS+=(src-tauri/src)
+          if [ ${#ALVOS[@]} -eq 0 ]; then
+            echo "Nenhum diretório de código a verificar."
+            exit 0
+          fi
+          ACHADOS=$(grep -rnE "$PADRAO" --include='*.rs' "${ALVOS[@]}" \
+            | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true)
+          if [ -n "$ACHADOS" ]; then
+            echo "$ACHADOS"
+            echo "::error::Literal de caminho absoluto em código de produção." \
+                 "Caminho é configuração ou vem do sistema, nunca constante do" \
+                 "código: um caminho da máquina de quem escreveu quebra nos" \
+                 "outros dois sistemas da matriz. Se a linha acima for" \
+                 "documentação, mova-a para um comentário iniciado por '//'."
+            exit 1
+          fi
+          echo "Nenhum literal de caminho absoluto em crates/ nem src-tauri/src/."
 
       # `--locked` recusa reescrever o `Cargo.lock`, que está versionado
       # desde a T1: se uma dependência mudar sem alguém commitar o lock, o
@@ -189,6 +257,17 @@ jobs:
       # CA27 e decisão 006: o produto é proprietário e não pode distribuir
       # código GPL nem AGPL. Bloqueante. O relatório sai como artefato para
       # que a causa da reprovação seja legível sem reabrir o log inteiro.
+      #
+      # O `check` inclui `advisories`, que consulta a base RustSec em tempo
+      # de execução. Logo, esta esteira PODE ficar vermelha num dia em que
+      # ninguém mexeu no repositório, porque uma vulnerabilidade nova foi
+      # publicada. Isso é mantido bloqueante de propósito, por decisão do
+      # dono: a falha nesse caso é **detecção legítima de vulnerabilidade**,
+      # não defeito da esteira, e a resposta certa é atualizar a
+      # dependência — não separar o passo nem rebaixá-lo a aviso. Já
+      # aconteceu uma vez nesta própria tarefa: o `cargo deny check` estava
+      # vermelho em `main` por duas vulnerabilidades em `serde_json`, e foi
+      # assim que elas apareceram.
       #
       # Dois passos de propósito, e não um com `tee`. O cargo-deny escreve
       # o diagnóstico em stderr e, no formato `json`, emite uma linha JSON
