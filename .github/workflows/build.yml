@@ -1,0 +1,219 @@
+# Portão de qualidade das PRs do produto. Degrau 1 da esteira mínima
+# (PDP da fatia 1, seção 2.3): compila e testa o workspace nos três
+# sistemas desde cedo, para quebrar cedo qualquer dependência de macOS
+# (CA22), e reprova licença incompatível (CA27).
+#
+# ESTE FLUXO NUNCA É QUEBRADO DE PROPÓSITO. A esteira que o dono quebra
+# para exercer o agent devops de ponta a ponta é a `teste-devops.yml`,
+# que dispara somente em branches `teste/**`. Quebrar este arquivo
+# deixaria o produto sem portão de qualidade exatamente durante o aceite.
+#
+# `cargo tauri build` NÃO entra aqui: é o degrau 2, acrescentado na T17,
+# quando o front existir. Ele é o passo mais lento e mais frágil da
+# esteira e não faz sentido pagá-lo antes de haver interface.
+#
+# Sem proteção de branch em `main` e `dev` (decisão 002, revisão de
+# 2026-12-07, item 4): o dono trabalha sozinho e não quer o atrito de um
+# portão que só ele atravessaria. Logo, "a PR só entra com a esteira
+# verde" é convenção de processo, não trava técnica — nada aqui impede um
+# merge com a esteira vermelha. Isso não enfraquece critério de aceite
+# nenhum do produto: a garantia de que o app não publica é a proibição no
+# código (CA5), conferida por busca, que independe disto.
+
+name: build
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+
+# Só leitura: esta esteira compila, testa e publica artefato de relatório.
+# Ela não escreve no repositório, não cria release e não comenta em PR.
+permissions:
+  contents: read
+
+# Economia de minutos de runner: o repositório é privado, minuto é pago, e
+# macOS e Windows custam mais caro que Linux. Um push novo na mesma branch
+# cancela a execução anterior, para não pagar por um commit já superado.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Build de CI não precisa de informação de depuração, que é o que mais
+  # pesa em disco e em tempo de escrita do cache.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  # Versões dos binários de terceiros, num lugar só: elas aparecem na
+  # chave do cache e no comando de instalação, e precisam casar. São as
+  # que a T0 verificou na máquina do dono.
+  VERSAO_CARGO_DENY: 0.22.3
+  VERSAO_CARGO_TAURI: "^2"
+
+jobs:
+  build-test-matrix:
+    name: build e testes (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # Uma falha num sistema não cancela os outros: saber se o problema é
+      # só do Linux ou de todos é metade do diagnóstico (CA23).
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-24.04]
+
+    steps:
+      - name: Clonar o repositório
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # IMAGEM FIXA, NUNCA `ubuntu-latest` (risco R8). `latest` troca de
+      # versão de distribuição sem aviso, e com ela os nomes dos pacotes do
+      # Tauri — produzindo uma esteira que quebra sozinha num dia em que
+      # ninguém mexeu em nada, o pior tipo de falha para diagnosticar.
+      #
+      # A CONFIRMAR NA PRIMEIRA EXECUÇÃO: os nomes abaixo são a hipótese
+      # para Ubuntu 24.04, derivada da lista de dependências do Tauri que a
+      # T1 deixou (webkit2gtk-4.1, gtk-3, ayatana-appindicator3, librsvg2,
+      # libsoup-3.0, openssl, libxdo, build-essential). Nomes de pacote apt
+      # variam entre versões de distribuição, e esta lista não foi
+      # executada em nenhum runner ainda. Se algum pacote não existir com
+      # este nome no 24.04, o passo falha com "Unable to locate package" e
+      # o nome correto é corrigido aqui — não é defeito da esteira.
+      - name: Dependências de sistema do Tauri (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libsoup-3.0-dev \
+            libssl-dev \
+            libxdo-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            pkg-config
+
+      # A versão vem do `rust-toolchain.toml` (canal fixo 1.100.0, perfil
+      # mínimo, com `rustfmt` e `clippy` declarados como componentes). O
+      # rustup lê o arquivo sozinho, então não há versão repetida aqui:
+      # um número só, num lugar só. `show active-toolchain` força a
+      # instalação agora, em vez de no primeiro cargo, para que uma falha
+      # de toolchain apareça neste passo e não dentro do `cargo fmt`.
+      - name: Instalar a toolchain declarada no rust-toolchain.toml
+        shell: bash
+        run: |
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+          cargo fmt --version
+          cargo clippy --version
+
+      # Cache das dependências compiladas e do registro. Sem isto, cada
+      # execução nos três sistemas recompila o grafo do Tauri do zero.
+      # A chave inclui o lock e o manifesto de toolchain: mudar dependência
+      # ou versão de Rust invalida o cache, como deve.
+      - name: Cache das dependências de compilação
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-${{ matrix.os }}-
+
+      # `cargo-deny` e `cargo-tauri` são BINÁRIOS DE TERCEIROS, instalados
+      # por `cargo install`. Eles NÃO vêm do `rust-toolchain.toml`, que
+      # declara componentes da toolchain (`rustfmt` e `clippy` são
+      # componentes; estes dois não são). Por isso precisam de passo e de
+      # cache próprios — achado 1 da seção 1.6 do plano.
+      #
+      # Cache separado do cache de dependências de propósito: a chave aqui
+      # é a versão das ferramentas, não o `Cargo.lock` do projeto, então
+      # mudar uma dependência do produto não joga fora uma compilação de
+      # ferramenta que leva minutos.
+      - name: Cache dos binários de terceiros (cargo-deny e cargo-tauri)
+        id: cache-ferramentas
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-deny
+            ~/.cargo/bin/cargo-deny.exe
+            ~/.cargo/bin/cargo-tauri
+            ~/.cargo/bin/cargo-tauri.exe
+          key: ferramentas-${{ matrix.os }}-deny-${{ env.VERSAO_CARGO_DENY }}-tauri-${{ env.VERSAO_CARGO_TAURI }}
+
+      # `--locked` usa o lock da própria ferramenta: a instalação é
+      # reprodutível e não quebra por uma dependência transitiva publicada
+      # hoje.
+      - name: Instalar cargo-deny e cargo-tauri
+        if: steps.cache-ferramentas.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cargo install --locked cargo-deny --version "$VERSAO_CARGO_DENY"
+          cargo install --locked tauri-cli --version "$VERSAO_CARGO_TAURI"
+
+      - name: Versão das ferramentas instaladas
+        shell: bash
+        run: |
+          cargo deny --version
+          cargo tauri --version
+
+      # Formato antes de tudo: é o passo mais rápido e o que mais acusa
+      # diferença entre agents diferentes escrevendo o mesmo repositório.
+      - name: cargo fmt --check
+        run: cargo fmt --check
+
+      # `-D warnings` transforma aviso em erro. É o que pega `unwrap` em
+      # caminho de produção, que a decisão 004 marcou como ponto de
+      # revisão. `--all-targets` inclui testes, exemplos e benchmarks.
+      - name: cargo clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      # `--locked` recusa reescrever o `Cargo.lock`, que está versionado
+      # desde a T1: se uma dependência mudar sem alguém commitar o lock, o
+      # passo falha aqui em vez de compilar outra coisa silenciosamente.
+      - name: cargo build
+        run: cargo build --workspace --locked
+
+      - name: cargo test
+        run: cargo test --workspace --locked
+
+      # CA27 e decisão 006: o produto é proprietário e não pode distribuir
+      # código GPL nem AGPL. Bloqueante. O relatório sai como artefato para
+      # que a causa da reprovação seja legível sem reabrir o log inteiro.
+      #
+      # Dois passos de propósito, e não um com `tee`. O cargo-deny escreve
+      # o diagnóstico em stderr e, no formato `json`, emite uma linha JSON
+      # por achado — misturar isso no log do passo deixaria a causa da
+      # reprovação ilegível justamente quando ela importa. Então: primeiro
+      # o relatório legível por máquina, que nunca reprova o passo
+      # (`continue-on-error`, porque ele é insumo do artefato); depois a
+      # checagem de verdade, em formato humano, que é a bloqueante.
+      - name: Relatório do cargo-deny (JSON, para o artefato)
+        continue-on-error: true
+        shell: bash
+        run: |
+          mkdir -p relatorios
+          cargo deny --format json check > relatorios/cargo-deny.jsonl 2>&1
+
+      - name: cargo deny check
+        run: cargo deny check
+
+      # `always()` para o relatório existir justamente quando a checagem
+      # reprova, que é quando alguém vai querer lê-lo.
+      - name: Publicar o relatório do cargo-deny
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-deny-${{ matrix.os }}
+          path: relatorios/cargo-deny.jsonl
+          if-no-files-found: warn
+          retention-days: 7
