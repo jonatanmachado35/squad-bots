@@ -4,7 +4,9 @@
 # Nesta versão do cargo-deny a chave `licenses.deny` foi removida: a
 # checagem de licenças funciona só por lista de permissão (`allow`).
 # Qualquer licença fora dessa lista — incluindo GPL e AGPL — já reprova o
-# `cargo deny check` por não estar permitida.
+# `cargo deny check` por não estar permitida. Não reintroduza
+# `licenses.deny`: a presença dela invalida o arquivo inteiro e derruba a
+# execução, em vez de ser ignorada com aviso.
 
 [licenses]
 allow = [
@@ -19,14 +21,15 @@ allow = [
     "Zlib",
     "CC0-1.0",
     "MPL-2.0",
+    # Licença dos próprios pacotes deste workspace, que são proprietários e
+    # não publicados. É uma referência SPDX explícita (`LicenseRef-`), e por
+    # isso declarável aqui — ao contrário de "UNLICENSED", que não é uma
+    # expressão SPDX válida. Permitir a licença pelo nome é preferível a
+    # `licenses.private.ignore = true`, que isentava os crates do workspace
+    # da checagem inteira em vez de declarar o que eles são.
+    "LicenseRef-Proprietary",
 ]
 confidence-threshold = 0.8
-
-# Os pacotes do workspace são proprietários e não publicados (`publish =
-# false`); "UNLICENSED" não é uma expressão SPDX válida, então os próprios
-# crates do workspace ficam fora desta checagem de licença.
-[licenses.private]
-ignore = true
 
 [bans]
 multiple-versions = "warn"
