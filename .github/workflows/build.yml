@@ -123,6 +123,15 @@ jobs:
       # execução nos três sistemas recompila o grafo do Tauri do zero.
       # A chave inclui o lock e o manifesto de toolchain: mudar dependência
       # ou versão de Rust invalida o cache, como deve.
+      #
+      # O `restore-keys` CRUZA o `Cargo.lock` de propósito: quando a chave
+      # exata não existe, ele aproveita o cache de outra resolução de
+      # dependências do mesmo sistema. Isso é desejado — o ganho de não
+      # recompilar o grafo inteiro a cada mudança de lock é grande, e
+      # artefato obsoleto no `target` é algo que o cargo resolve sozinho,
+      # recompilando o que mudou. O que garante a corretude é o `--locked`
+      # nos passos de cargo, que valida manifesto contra lock
+      # independentemente do que o cache trouxe, não a chave do cache.
       - name: Cache das dependências de compilação
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
