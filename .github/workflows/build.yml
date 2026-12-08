@@ -46,17 +46,17 @@ env:
   # pesa em disco e em tempo de escrita do cache.
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_INCREMENTAL: 0
-  # Versões dos binários de terceiros, num lugar só: elas aparecem na
-  # chave do cache e no comando de instalação, e precisam casar. São as
-  # que a T0 verificou na máquina do dono.
-  # Versão EXATA, nunca faixa. `"^2"` entraria na chave do cache como a
-  # string "^2", que não identifica versão nenhuma: uma 2.14 publicada
-  # amanhã satisfaria a faixa e seria instalada, mas a chave continuaria a
-  # mesma e o cache devolveria a 2.13 — ou o contrário, dependendo de quem
-  # escreveu o cache primeiro. Cache tem de ser indexado pelo que ele
-  # guarda.
+  # Versão do binário de terceiros, num lugar só: ela aparece na chave do
+  # cache e no comando de instalação, e as duas precisam casar. É a que a
+  # T0 verificou na máquina do dono.
+  #
+  # Versão EXATA, nunca faixa. Uma faixa como `"^2"` entraria na chave do
+  # cache como a string "^2", que não identifica versão nenhuma: uma 2.14
+  # publicada amanhã satisfaria a faixa e seria instalada, mas a chave
+  # continuaria a mesma e o cache devolveria a versão antiga — ou o
+  # contrário, dependendo de quem escreveu o cache primeiro. Cache tem de
+  # ser indexado pelo que ele guarda.
   VERSAO_CARGO_DENY: 0.22.3
-  VERSAO_CARGO_TAURI: 2.13.0
 
 jobs:
   build-test-matrix:
@@ -135,42 +135,45 @@ jobs:
           restore-keys: |
             cargo-${{ matrix.os }}-
 
-      # `cargo-deny` e `cargo-tauri` são BINÁRIOS DE TERCEIROS, instalados
-      # por `cargo install`. Eles NÃO vêm do `rust-toolchain.toml`, que
-      # declara componentes da toolchain (`rustfmt` e `clippy` são
-      # componentes; estes dois não são). Por isso precisam de passo e de
-      # cache próprios — achado 1 da seção 1.6 do plano.
+      # `cargo-deny` é BINÁRIO DE TERCEIROS, instalado por `cargo install`.
+      # Ele NÃO vem do `rust-toolchain.toml`, que declara componentes da
+      # toolchain (`rustfmt` e `clippy` são componentes; ele não é). Por
+      # isso precisa de passo e de cache próprios — achado 1 da seção 1.6
+      # do plano.
+      #
+      # `cargo-tauri` NÃO é instalado aqui, de propósito. O degrau 1 desta
+      # esteira não o usa: `cargo tauri build` é do degrau 2, que entra na
+      # T17, quando o front existir. Instalá-lo agora custaria um
+      # `cargo install` nos três runners em todo cache miss, para um binário
+      # que nenhum passo chama. Quando a T17 o trouxer de volta, a versão é
+      # a exata que a T0 verificou — `tauri-cli` 2.13.0, nunca faixa — com
+      # `--locked` e com a versão na chave do cache, pelo mesmo motivo
+      # descrito em `env` acima.
       #
       # Cache separado do cache de dependências de propósito: a chave aqui
-      # é a versão das ferramentas, não o `Cargo.lock` do projeto, então
+      # é a versão da ferramenta, não o `Cargo.lock` do projeto, então
       # mudar uma dependência do produto não joga fora uma compilação de
       # ferramenta que leva minutos.
-      - name: Cache dos binários de terceiros (cargo-deny e cargo-tauri)
+      - name: Cache do binário de terceiros (cargo-deny)
         id: cache-ferramentas
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/bin/cargo-deny
             ~/.cargo/bin/cargo-deny.exe
-            ~/.cargo/bin/cargo-tauri
-            ~/.cargo/bin/cargo-tauri.exe
-          key: ferramentas-${{ matrix.os }}-deny-${{ env.VERSAO_CARGO_DENY }}-tauri-${{ env.VERSAO_CARGO_TAURI }}
+          key: ferramentas-${{ matrix.os }}-deny-${{ env.VERSAO_CARGO_DENY }}
 
       # `--locked` usa o lock da própria ferramenta: a instalação é
       # reprodutível e não quebra por uma dependência transitiva publicada
       # hoje.
-      - name: Instalar cargo-deny e cargo-tauri
+      - name: Instalar cargo-deny
         if: steps.cache-ferramentas.outputs.cache-hit != 'true'
         shell: bash
-        run: |
-          cargo install --locked cargo-deny --version "$VERSAO_CARGO_DENY"
-          cargo install --locked tauri-cli --version "$VERSAO_CARGO_TAURI"
+        run: cargo install --locked cargo-deny --version "$VERSAO_CARGO_DENY"
 
-      - name: Versão das ferramentas instaladas
+      - name: Versão da ferramenta instalada
         shell: bash
-        run: |
-          cargo deny --version
-          cargo tauri --version
+        run: cargo deny --version
 
       # Formato antes de tudo: é o passo mais rápido e o que mais acusa
       # diferença entre agents diferentes escrevendo o mesmo repositório.
