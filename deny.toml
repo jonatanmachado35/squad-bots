@@ -58,5 +58,20 @@ allow-wildcard-paths = true
 ignore = []
 
 [sources]
-unknown-registry = "warn"
-unknown-git = "warn"
+# Crate tem de vir do registro público conhecido. Um registro alternativo
+# ou uma dependência apontando para um repositório git arbitrário entram no
+# binário distribuído sem passar pela revisão que o registro oferece, e
+# driblam a checagem de licença acima (um repositório git pode não declarar
+# licença nenhuma). Reprovar é o padrão desejado.
+#
+# `deny` em vez de `warn` porque aviso que ninguém lê não protege nada: a
+# esteira não reprova em aviso, então `warn` aqui era documentação, não
+# regra. O workspace passa com `deny` — todas as dependências, diretas e
+# transitivas, vêm de crates.io hoje, então apertar não custa nada agora e
+# fecha a porta antes de ela ser usada.
+#
+# Se um dia houver motivo real para uma dependência git, o caminho é
+# declará-la em `allow-git` com o motivo escrito, nunca rebaixar isto para
+# `warn`.
+unknown-registry = "deny"
+unknown-git = "deny"
