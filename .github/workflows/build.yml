@@ -193,8 +193,15 @@ jobs:
       # por `[lints] workspace = true` nos três membros; e o `clippy.toml`
       # da raiz é o que mantém os três legítimos em código de teste. Este
       # passo é o que transforma essa configuração em reprovação da esteira.
+      # `--locked` AQUI É O QUE PROTEGE O LOCK DE TODA A ESTEIRA, e não nos
+      # passos de build e teste. Este é o PRIMEIRO comando que resolve
+      # dependências: sem a opção, ele reescreve o `Cargo.lock` em silêncio
+      # para casar com os manifestos, e quando `cargo build --locked` chega
+      # o lock já está atualizado — não há nada para ele recusar. Um
+      # manifesto com dependência nova e o lock commitado intacto passava a
+      # esteira inteira verde, com os dois divergentes. Verificado.
       - name: cargo clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
 
       # Literal de caminho absoluto em código de produção. Não existe lint
       # do clippy para isso, então é um grep — shell puro, sem dependência
@@ -245,9 +252,18 @@ jobs:
           fi
           echo "Nenhum literal de caminho absoluto em crates/ nem src-tauri/src/."
 
-      # `--locked` recusa reescrever o `Cargo.lock`, que está versionado
-      # desde a T1: se uma dependência mudar sem alguém commitar o lock, o
-      # passo falha aqui em vez de compilar outra coisa silenciosamente.
+      # `--locked` em todo comando que resolve dependências, do primeiro ao
+      # último. O `Cargo.lock` está versionado desde a T1, e a opção recusa
+      # reescrevê-lo: manifesto e lock divergentes param a esteira em vez de
+      # compilar outra coisa em silêncio.
+      #
+      # ONDE A PROTEÇÃO REALMENTE ACONTECE: no passo do clippy, acima, que
+      # é o primeiro a resolver dependências. Quando a execução chega aqui,
+      # o lock já foi validado lá. `--locked` nestes dois passos é defesa
+      # em profundidade — se a ordem dos passos mudar, ou se alguém inserir
+      # um comando cargo antes do clippy, eles continuam recusando. Não
+      # eram eles que protegiam antes, embora o comentário anterior
+      # afirmasse isso.
       - name: cargo build
         run: cargo build --workspace --locked
 
@@ -257,6 +273,12 @@ jobs:
       # CA27 e decisão 006: o produto é proprietário e não pode distribuir
       # código GPL nem AGPL. Bloqueante. O relatório sai como artefato para
       # que a causa da reprovação seja legível sem reabrir o log inteiro.
+      #
+      # `--locked` também aqui, e não é redundância: o cargo-deny monta o
+      # grafo de crates a partir do `Cargo.lock` (por `cargo metadata`), e
+      # sem a opção ele aceitaria um lock resolvido na hora. A checagem de
+      # licença e de vulnerabilidade tem de avaliar exatamente o que está
+      # commitado — avaliar um lock que ninguém revisou esvazia o CA27.
       #
       # O `check` inclui `advisories`, que consulta a base RustSec em tempo
       # de execução. Logo, esta esteira PODE ficar vermelha num dia em que
@@ -281,10 +303,10 @@ jobs:
         shell: bash
         run: |
           mkdir -p relatorios
-          cargo deny --format json check > relatorios/cargo-deny.jsonl 2>&1
+          cargo deny --locked --format json check > relatorios/cargo-deny.jsonl 2>&1
 
       - name: cargo deny check
-        run: cargo deny check
+        run: cargo deny --locked check
 
       # `always()` para o relatório existir justamente quando a checagem
       # reprova, que é quando alguém vai querer lê-lo.
