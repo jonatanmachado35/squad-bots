@@ -1,0 +1,9 @@
+(version 1)
+(allow default)
+(deny network-outbound (remote ip))
+(allow network-outbound (remote tcp "localhost:*"))
+(deny file-read* file-write*
+  (subpath "~/.claude") (subpath "~/.codex") (subpath "~/.devin") (subpath "~/.config/opencode")
+  (subpath "~/.local/share/opencode") (subpath "~/.cursor") (subpath "~/.antigravity") (subpath "~/.antigravity-ide")
+  (subpath "~/.gemini/config") (subpath "~/.gemini/antigravity-cli") (subpath "~/.local/share/devin") (subpath "~/.config/devin")
+  (literal "~/.zshrc") (literal "~/.zprofile") (literal "~/.zshenv"))
