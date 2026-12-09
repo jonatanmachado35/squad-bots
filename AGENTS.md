@@ -36,3 +36,85 @@ Fonte: página `_rules/regras-inegociaveis.md` do ai-memory. Em caso de divergê
 - O agent de código implementa. Claude especifica e revisa.
 - Cada entrega tem critérios de aceite escritos antes. A revisão confere contra eles.
 <!-- END:regras-inegociaveis -->
+
+<!-- BEGIN:convencoes -->
+## Convenções deste repositório
+
+Registradas na T2. Cada uma existe porque a ausência dela já custou alguma coisa.
+
+### Nomes de pasta e de pacote
+
+**A pasta nomeia o papel; o pacote leva o prefixo `squad_`.**
+
+| Pasta | Pacote | Biblioteca |
+|---|---|---|
+| `crates/core` | `squad_core` | `squad_core` |
+| `crates/adapters` | `squad_adapters` | `squad_adapters` |
+| `src-tauri` | `app` | `app_lib` |
+
+A razão é concreta, não estética: um pacote chamado `core` **sombreia o
+`core` da biblioteca padrão**. Em qualquer crate que dependesse dele, um
+`use core::...` teria a resolução desviada para o crate do workspace em vez
+da std, quebrando com `error[E0432]`. É um defeito latente — não aparece
+enquanto ninguém escreve esse `use`, e explode na primeira tarefa que
+escrever. Foi o achado bloqueante B1 da revisão da T1, corrigido antes do
+merge. Use `squad_core` desde o primeiro arquivo, nunca `core`.
+
+### Título da PR
+
+**O título da PR cita o identificador da tarefa**, como em `T2: esteira
+mínima e fluxo de teste`. No corpo vão os critérios de aceite que a tarefa
+cobre e como cada um foi verificado.
+
+Isso está escrito aqui porque o merge da T1 não citou o identificador: o
+commit de merge saiu com o nome de usuário no assunto e o nome da branch no
+corpo. Nada a refazer lá, mas é o tipo de coisa que se repete sem um lugar
+que a diga.
+
+### A esteira é convenção, não trava de merge
+
+Não há proteção de branch em `main` nem em `dev`, por decisão do dono: ele
+trabalha sozinho no repositório e não quer o atrito de um portão que só ele
+atravessaria. **Consequência que precisa ficar explícita: nada no provedor
+impede um merge com a esteira vermelha.**
+
+A regra "a PR só entra com a esteira verde" continua valendo, continua
+rodando em cada PR e continua sendo o que a revisão olha antes de aprovar —
+mas quem a cumpre é o dono. Uma PR que entre com a esteira vermelha é desvio
+de processo, não defeito da esteira.
+
+Isso **não enfraquece nenhum critério de aceite do produto**, e a razão
+importa: a garantia de que o app não publica é a proibição no código (CA5),
+conferida por busca, que é mais forte que proteção de branch e independe
+dela. O que cai é só a garantia de processo no repositório.
+
+### Duas esteiras, e elas não se confundem
+
+| Arquivo | Para que serve | Gatilho |
+|---|---|---|
+| `.github/workflows/build.yml` | Portão de qualidade das PRs. **Nunca é quebrado de propósito** | push e PR em `dev` e `main` |
+| `.github/workflows/teste-devops.yml` | Cobaia do aceite, **feita para ser quebrada** | somente push em `teste/**`, mais disparo manual |
+
+Como quebrar a segunda de propósito está no cabeçalho do próprio arquivo.
+
+### `cargo tauri dev` suja a árvore
+
+Ao rodar, ele **reescreve `src-tauri/Cargo.toml`**, acrescentando
+`features = []` em `tauri-build` e em `tauri`. Quem rodar só para ver a
+janela abrir vai encontrar a árvore modificada sem ter editado nada.
+
+O manifesto já está commitado normalizado, com essas chaves, então o caso
+normal é não haver diff. Se ele reaparecer depois de uma atualização da
+ferramenta, é esse efeito, e commitar a normalização é a resposta — não é
+preciso procurar outra causa.
+
+### Commits e `git add`
+
+Commits em português, no padrão convencional (`feat(ci):`, `fix(workspace):`,
+`chore(tauri):`, `docs(agents):`), **um commit por assunto**.
+
+Use sempre `git add` com **caminhos explícitos**. Nunca `git add -A` nem
+`git add .`: a árvore costuma ter arquivos de trabalho em andamento que não
+pertencem à tarefa corrente, e um `add` largo os arrasta para dentro de um
+commit onde ninguém vai procurá-los depois.
+<!-- END:convencoes -->

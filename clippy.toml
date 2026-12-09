@@ -1,0 +1,16 @@
+# Configuração do clippy. Existe por um motivo só: os lints
+# `unwrap_used`, `expect_used` e `panic`, negados em
+# `[workspace.lints.clippy]`, valem para código de produção, mas em código
+# de TESTE os três são legítimos e idiomáticos — um teste que não pode
+# usar `unwrap` vira ruído de tratamento de erro que não prova nada.
+#
+# As três chaves foram confirmadas no clippy 0.1.100 (a versão fixada no
+# `rust-toolchain.toml`): o clippy recusa chave desconhecida com
+# `error: unknown field name`, e nenhuma destas três é recusada.
+#
+# Efeito verificado em cópia descartável do workspace: com este arquivo,
+# `unwrap`, `expect` e `panic!` dentro de `#[cfg(test)]` passam e em
+# produção reprovam; sem ele, reprovam nos dois lugares.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

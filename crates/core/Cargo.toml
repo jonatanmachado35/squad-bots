@@ -2,9 +2,16 @@
 name = "squad_core"
 version = "0.1.0"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [lib]
 name = "squad_core"
 path = "src/lib.rs"
+
+# Herda `[workspace.lints.clippy]` da raiz (`unwrap_used`, `expect_used` e
+# `panic` negados). Sem esta seção, aquela do workspace não tem efeito
+# neste crate.
+[lints]
+workspace = true
