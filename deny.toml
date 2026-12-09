@@ -4,7 +4,9 @@
 # Nesta versão do cargo-deny a chave `licenses.deny` foi removida: a
 # checagem de licenças funciona só por lista de permissão (`allow`).
 # Qualquer licença fora dessa lista — incluindo GPL e AGPL — já reprova o
-# `cargo deny check` por não estar permitida.
+# `cargo deny check` por não estar permitida. Não reintroduza
+# `licenses.deny`: a presença dela invalida o arquivo inteiro e derruba a
+# execução, em vez de ser ignorada com aviso.
 
 [licenses]
 allow = [
@@ -19,22 +21,57 @@ allow = [
     "Zlib",
     "CC0-1.0",
     "MPL-2.0",
+    # Licença dos próprios pacotes deste workspace, que são proprietários e
+    # não publicados. É uma referência SPDX explícita (`LicenseRef-`), e por
+    # isso declarável aqui — ao contrário de "UNLICENSED", que não é uma
+    # expressão SPDX válida. Permitir a licença pelo nome é preferível a
+    # `licenses.private.ignore = true`, que isentava os crates do workspace
+    # da checagem inteira em vez de declarar o que eles são.
+    "LicenseRef-Proprietary",
 ]
 confidence-threshold = 0.8
 
-# Os pacotes do workspace são proprietários e não publicados (`publish =
-# false`); "UNLICENSED" não é uma expressão SPDX válida, então os próprios
-# crates do workspace ficam fora desta checagem de licença.
-[licenses.private]
-ignore = true
-
 [bans]
 multiple-versions = "warn"
-wildcards = "allow"
+
+# Dependência declarada com `*` não trava versão e deixa a compilação
+# depender do que o registro servir no dia. Reprovar é o padrão desejado.
+wildcards = "deny"
+
+# Exceção estreita, e somente ela: dependência por **caminho** entre crates
+# deste workspace (`squad_core = { path = "../core" }`) não declara versão,
+# o que o cargo-deny conta como wildcard. Esta opção isenta apenas esse
+# caso; dependência **externa** declarada com `*` continua reprovando.
+#
+# Verificado por teste descartável fora do repositório, com o cargo-deny
+# 0.22.3: acrescentar `once_cell = "*"` a um crate do workspace produz
+# `error[wildcard] ... allow-wildcard-paths is enabled, but does not apply
+# to public crates` e `bans FAILED`, mesmo com esta opção ligada; remover a
+# dependência devolve `bans ok`. Sem a exceção, `wildcards = "deny"`
+# reprovaria de imediato por um falso positivo nos path deps do próprio
+# workspace, e a saída fácil seria desligar a regra inteira — o caminho
+# largo que o dono recusou. Um `deny` que não reprova nada é pior que
+# `allow`, porque parece proteção e não é.
+allow-wildcard-paths = true
 
 [advisories]
 ignore = []
 
 [sources]
-unknown-registry = "warn"
-unknown-git = "warn"
+# Crate tem de vir do registro público conhecido. Um registro alternativo
+# ou uma dependência apontando para um repositório git arbitrário entram no
+# binário distribuído sem passar pela revisão que o registro oferece, e
+# driblam a checagem de licença acima (um repositório git pode não declarar
+# licença nenhuma). Reprovar é o padrão desejado.
+#
+# `deny` em vez de `warn` porque aviso que ninguém lê não protege nada: a
+# esteira não reprova em aviso, então `warn` aqui era documentação, não
+# regra. O workspace passa com `deny` — todas as dependências, diretas e
+# transitivas, vêm de crates.io hoje, então apertar não custa nada agora e
+# fecha a porta antes de ela ser usada.
+#
+# Se um dia houver motivo real para uma dependência git, o caminho é
+# declará-la em `allow-git` com o motivo escrito, nunca rebaixar isto para
+# `warn`.
+unknown-registry = "deny"
+unknown-git = "deny"
