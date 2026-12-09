@@ -10,6 +10,15 @@ publish.workspace = true
 name = "squad_core"
 path = "src/lib.rs"
 
+# Duplos de teste do núcleo: sessão falsa roteirizável, relógio falso e
+# armazenamento de consumo em memória (módulo `falsos`).
+#
+# Ligada só por `dev-dependencies` de quem testa (convenção N7 da fatia 1):
+# o binário de produção nunca compila esses duplos. Os testes do próprio
+# `squad_core` os enxergam por `cfg(test)`, sem precisar da feature.
+[features]
+falsos = []
+
 # Herda `[workspace.lints.clippy]` da raiz (`unwrap_used`, `expect_used` e
 # `panic` negados). Sem esta seção, aquela do workspace não tem efeito
 # neste crate.
