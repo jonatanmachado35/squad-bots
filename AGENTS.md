@@ -106,9 +106,13 @@ pelo serviço. Os arquivos continuam no repositório, sem mudança.
 Decisão do dono (pergunta 10 do parecer `adr/adr-20261209-acp-modo-sob-demanda.md`):
 
 - **O portão de qualidade das PRs passa a ser local.** Um script roda na
-  máquina do dono as mesmas verificações do `build.yml`, e a PR só é aberta
-  com ele verde. **O script ainda não existe**; até ele existir, rode à mão os
-  passos do `build.yml` e diga no corpo da PR o que rodou e o resultado.
+  máquina do dono as mesmas verificações do `build.yml`: rode
+  `./scripts/portao.sh` (de qualquer pasta do repositório). Ele executa todos
+  os passos mesmo que um falhe, mostra um resumo e sai com código 0 só se
+  todos passaram. **A PR só é aberta com ele verde; no corpo da PR, diga que
+  rodou e o resultado.** Limitação: roda só no sistema da máquina, sem a
+  matriz de três sistemas, então o CA22 não é exercido localmente. O script e
+  o `build.yml` mudam juntos.
 - **A cobaia da fatia 1 fica sem lugar para rodar.** A escolha é feita quando
   o trabalho voltar à fatia 1 (spec 001 v9.2). A fatia 2 avança antes, porque
   não depende de esteira.
