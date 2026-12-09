@@ -97,6 +97,22 @@ dela. O que cai é só a garantia de processo no repositório.
 
 Como quebrar a segunda de propósito está no cabeçalho do próprio arquivo.
 
+### Sem GitHub Actions: portão de qualidade local
+
+Desde 2026-12-09 as duas esteiras acima **não rodam**: a conta está no plano
+gratuito, os jobs não iniciam por bloqueio de cobrança, e o dono não vai pagar
+pelo serviço. Os arquivos continuam no repositório, sem mudança.
+
+Decisão do dono (pergunta 10 do parecer `adr/adr-20261209-acp-modo-sob-demanda.md`):
+
+- **O portão de qualidade das PRs passa a ser local.** Um script roda na
+  máquina do dono as mesmas verificações do `build.yml`, e a PR só é aberta
+  com ele verde. **O script ainda não existe**; até ele existir, rode à mão os
+  passos do `build.yml` e diga no corpo da PR o que rodou e o resultado.
+- **A cobaia da fatia 1 fica sem lugar para rodar.** A escolha é feita quando
+  o trabalho voltar à fatia 1 (spec 001 v9.2). A fatia 2 avança antes, porque
+  não depende de esteira.
+
 ### `cargo tauri dev` suja a árvore
 
 Ao rodar, ele **reescreve `src-tauri/Cargo.toml`**, acrescentando
