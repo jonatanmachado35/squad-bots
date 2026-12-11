@@ -53,15 +53,34 @@ Situação em 2026-12-11:
   seção 10, decisões do dono nas seções 12.1 e 14). Base: parecer
   `adr/adr-20261209-acp-modo-sob-demanda.md` e ADR `adr/adr-20261117-adr-portas-adaptadores.md`
   (seções 2.1, 2.2, 3.1, 8).
-- **Prontas e mergeadas:** SD-01 (domínio da sessão no `squad_core`, PR 7) e SD-03 (perfil do
-  Seatbelt em negação por padrão e `sonda_isolamento`, PR 8).
-- **Próximas, sem tela:** SD-02 (projeto, pasta e catálogo; inclui as decisões 1 e 2 da seção
-  12.1 do TSR) e SD-04 (proxy de domínios). Depois SD-05 a SD-11 e SD-14, na ordem de
-  dependência da seção 10 do TSR.
+- **Prontas e mergeadas:** SD-01 (domínio da sessão no `squad_core`, PR 7), SD-03 (perfil do
+  Seatbelt em negação por padrão e `sonda_isolamento`, PR 8) e SD-02 (PR desta tarefa): cadastro
+  e validação do projeto sob demanda (CA37 a CA41, CA34 regra), catálogo como dado, layout de
+  diretórios por projeto e por harness, `projeto.toml` — inclui as decisões 1 e 2 da seção 12.1
+  do TSR (aviso de hardlink de segredo e pasta obrigatoriamente na raiz do repositório ou de um
+  worktree).
+- **Próximas, sem tela:** SD-04 (proxy de domínios, sem dependência) e SD-09 (consumo em SQLite;
+  dependia de SD-01 e SD-02, agora liberada). Depois, pela ordem de dependência da seção 10 do
+  TSR: SD-05 (depende de SD-03 e SD-04), SD-06, SD-07, SD-08 e SD-10/SD-11; SD-08 depende de
+  SD-02 e SD-05.
 - **Bloqueadas:** SD-12 e SD-13 (interface), até existir o design das telas do sob demanda
   (pergunta 16 da spec 002); o `DESIGN.md` e a pasta `design/` são de outra sessão.
 - **Parada:** fatia 1 (devops vigilante), até o dono decidir onde a esteira-cobaia roda (spec
   001 v9.2).
+
+**Pendências do dono:**
+1. Decidir se o catálogo de fábrica, que hoje deixa todos os pares harness×modo como
+   indisponíveis e portanto não permite cadastrar nenhum projeto, deve liberar o cadastro e
+   deixar a prova (CA59, SD-10) para a abertura da sessão, antes da SD-07 e da SD-12 (achado N1
+   do tech-lead na revisão da SD-02).
+2. O passo `cargo test --workspace` do portão local não usa `--no-fail-fast`, e a suíte
+   `medicao` (SD-03) é flaky sob carga: o portão fica vermelho e nunca chega a testar o
+   `squad_core`. Detalhe em `bugs/bug-20261211-portao-sem-no-fail-fast-e-medicao-flaky.md`.
+3. O portão local não cobre nenhum alvo fora do macOS, então a portabilidade por `cfg` só é
+   provada por simulação: copiar o workspace para fora do repositório, trocar `cfg(unix)` por
+   `cfg(windows)` e rodar `cargo clippy --workspace --all-targets -- -D warnings` na cópia.
+4. Este clone é usado por mais de uma sessão de agent ao mesmo tempo, e o checkout de uma afeta
+   as outras (houve um incidente de branch durante a SD-02): usar worktree por tarefa.
 
 **Fluxo de cada tarefa:** uma branch a partir da `dev` com o identificador no nome
 (`feat/SD-02-...`), o agent de código implementa contra os critérios do TSR, outro agent revisa
