@@ -396,48 +396,61 @@ mod testes {
         let _ = fs::remove_dir_all(&base);
     }
 
-    // BUG-03: uma configuração GLOBAL sintética no HOME não é lida,
-    // porque `GIT_CONFIG_GLOBAL` aponta para o arquivo vazio garantido
-    // pelo app, mesmo quando `HOME` está presente no ambiente (o que este
-    // módulo nunca faz de propósito, mas a garantia precisa valer mesmo
-    // assim: ver a documentação de `comando_git_de_leitura`).
+    // A1 (correção do QA, rodada 2): o teste anterior usava
+    // `core.bare = true` na configuração global sintética, achando que
+    // isso faria `git rev-parse --show-toplevel` falhar se a global fosse
+    // lida. Medido e CONFIRMADO FALSO: `bare = true` por `GIT_CONFIG_GLOBAL`
+    // (ou mesmo por `~/.gitconfig` descoberto por `HOME`) não altera o
+    // resultado de `rev-parse --show-toplevel` dentro de uma árvore de
+    // trabalho existente — o git usa o `.git` do próprio repositório para
+    // decidir isso, não a configuração global. O teste antigo passava
+    // igual com ou sem `GIT_CONFIG_GLOBAL`, ou seja, não provava nada.
     //
-    // A configuração sintética usa `core.bare = true`: se fosse lida, o
-    // `git rev-parse --show-toplevel` falharia com "this operation must
-    // be run in a work tree", porque um repositório "bare" não tem árvore
-    // de trabalho. Isso torna o teste um sinal claro: sucesso só é
-    // possível se a configuração global sintética foi ignorada.
+    // Sinal que de fato distingue (medido): `git config --get user.name`.
+    // Com uma sentinela em `[user] name = ...` na global sintética, SEM
+    // `GIT_CONFIG_GLOBAL` o comando devolve a sentinela (código 0, stdout
+    // com o valor); COM `GIT_CONFIG_GLOBAL` apontando para o arquivo
+    // vazio, o git não acha a chave (código 1, stdout vazio). Isso dá um
+    // teste que falha de verdade se a proteção for removida — ver a
+    // seção "prova" no checkpoint do ciclo desta correção, que mostra o
+    // teste falhando com `comando_git_de_leitura` temporariamente editado
+    // para não definir `GIT_CONFIG_GLOBAL`.
     #[test]
     fn configuracao_global_sintetica_nao_e_lida() {
         let base = pasta_temporaria("sem-global");
         let config_vazio = git_config_vazio(&base);
         git(&base, &config_vazio, &["init", "-q", "-b", "principal"]);
 
+        const SENTINELA: &str = "sentinela-configuracao-global-nao-deve-aparecer";
         let home_sintetico = base.join("home-sintetico");
         fs::create_dir_all(&home_sintetico).expect("criar HOME sintético");
-        fs::write(home_sintetico.join(".gitconfig"), "[core]\n\tbare = true\n")
-            .expect("escrever .gitconfig sintético");
+        fs::write(
+            home_sintetico.join(".gitconfig"),
+            format!("[user]\n\tname = {SENTINELA}\n"),
+        )
+        .expect("escrever .gitconfig sintético");
 
         // `comando_git_de_leitura` nunca define HOME; aqui simulamos o
         // caso em que o ambiente de quem chama ainda tivesse HOME
         // definido por engano, provando que o GIT_CONFIG_GLOBAL vazio
         // vence mesmo assim.
         let mut comando =
-            comando_git_de_leitura(&["rev-parse", "--show-toplevel"], &base, &config_vazio);
+            comando_git_de_leitura(&["config", "--get", "user.name"], &base, &config_vazio);
         comando.env("HOME", &home_sintetico);
         let saida = comando.output().expect("rodar o git");
+
+        // Sem a chave `user.name` em nenhuma configuração lida, `git
+        // config --get` sai com código 1 e stdout vazio — é exatamente
+        // esse o resultado esperado quando a global sintética é ignorada.
         assert!(
-            saida.status.success(),
-            "o git devia funcionar normalmente, sem a configuração global \
-             sintética (core.bare=true) interferir: {}",
-            String::from_utf8_lossy(&saida.stderr)
+            !saida.status.success(),
+            "a sentinela da configuração global sintética apareceu: {}",
+            String::from_utf8_lossy(&saida.stdout)
         );
-        let topo = String::from_utf8_lossy(&saida.stdout).trim().to_string();
-        let topo_canonico = fs::canonicalize(&topo).expect("canonicalizar o topo");
-        let base_canonica = fs::canonicalize(&base).expect("canonicalizar a base");
-        assert_eq!(
-            topo_canonico, base_canonica,
-            "o git devia reportar o topo normal, não ser afetado pelo HOME sintético"
+        let stdout = String::from_utf8_lossy(&saida.stdout);
+        assert!(
+            !stdout.contains(SENTINELA),
+            "a sentinela da configuração global sintética não devia aparecer: {stdout}"
         );
 
         let _ = fs::remove_dir_all(&base);
