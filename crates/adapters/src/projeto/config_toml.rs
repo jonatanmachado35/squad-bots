@@ -225,6 +225,19 @@ fn de_toml(t: ProjetoToml) -> Result<DadosDoCadastro, ErroDeConfiguracao> {
 /// `<layout.raiz>/projeto.toml`, ver [`crate::projeto::layout`]).
 /// Substitui o conteúdo inteiro: campo omitido no `DadosDoCadastro` some
 /// do arquivo, nunca fica como resíduo de uma versão anterior.
+///
+/// **Risco (N2, TSR pergunta P2):** essa troca integral é o que garante a
+/// ausência de resíduo entre campos opcionais (ver o teste
+/// `omitir_campo_opcional_remove_residuo_de_versao_anterior` neste
+/// módulo), mas também significa que **salvar aqui apaga qualquer campo
+/// da fatia 1** (hospedagem, repositórios, esteiras) que um
+/// `projeto.toml` já tivesse e que [`DadosDoCadastro`] não conhece.
+/// Quando T3/T4 da fatia 1 estenderem o cadastro para incluir esses
+/// campos, quem fizer essa tarefa precisa estender o DTO
+/// (`ProjetoToml`) e esta função **antes** de qualquer salvamento do sob
+/// demanda poder coexistir com um projeto que também tem hospedagem e
+/// esteira — nunca depois, porque aí o primeiro save do sob demanda já
+/// teria apagado os campos da fatia 1.
 pub fn escrever(caminho: &Path, dados: &DadosDoCadastro) -> Result<(), ErroDeConfiguracao> {
     let dto = para_toml(dados)?;
     let texto = toml::to_string_pretty(&dto).map_err(ErroDeConfiguracao::Serializacao)?;

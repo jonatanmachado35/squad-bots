@@ -137,13 +137,7 @@ mod testes {
     // passa.
     #[test]
     fn segmentos_de_id_validos_sao_aceitos() {
-        for valido in [
-            "p1",
-            "projeto-1",
-            "claude_code",
-            "a",
-            "projeto-sob-demanda-1",
-        ] {
+        for valido in ["p1", "projeto-1", "harness_a", "a", "projeto-sob-demanda-1"] {
             assert_eq!(validar_segmento_de_id(valido), Ok(()), "{valido}");
         }
     }

@@ -639,6 +639,83 @@ mod testes {
         ));
     }
 
+    // N6: o conjunto de caracteres não suportados é definido duas vezes de
+    // forma independente — `squad_core::projeto::pasta::caractere_nao_suportado`
+    // (privada) e `crate::isolamento::seatbelt::gerador::caractere_proibido`
+    // (privada, SD-03) — e o CA37 só é consistente se as duas cópias
+    // concordarem. Este teste não altera o gerador (proibido nesta
+    // rodada): exercita as duas só pela API pública, sobre o mesmo
+    // conjunto de caracteres, e exige o mesmo veredito.
+    #[test]
+    fn conjunto_de_caractere_nao_suportado_do_nucleo_concorda_com_o_do_gerador_sbpl() {
+        use crate::isolamento::seatbelt::gerador::{
+            EntradaDoPerfil, ErroDoPerfil, HomeDoPerfil, RedeDoPerfil, gerar,
+        };
+        use squad_core::projeto::pasta::{ContextoDaPasta, ErroDePasta};
+
+        // Contexto/entrada mínimos que não disparam nenhum outro motivo de
+        // recusa (raiz, pasta pessoal, sobreposição, subpasta de
+        // repositório, ou outro erro do gerador) — só o caractere embutido
+        // no nome do segmento pode fazer alguma das duas falhar.
+        let ctx_base = |pasta: PathBuf| ContextoDaPasta {
+            pasta,
+            home_do_usuario: PathBuf::from("/casa/outra-pessoa"),
+            dados_do_app: PathBuf::from("/dados"),
+            pastas_sensiveis: Vec::new(),
+            outros_projetos: Vec::new(),
+            posicao_no_repositorio:
+                squad_core::projeto::pasta::PosicaoNoRepositorio::ForaDeRepositorio,
+        };
+        let entrada_base = |pasta: PathBuf| EntradaDoPerfil {
+            pasta,
+            config_do_projeto: PathBuf::from("/dados/projetos/a/config"),
+            tmpdir: PathBuf::from("/dados/projetos/a/tmp"),
+            git_config_vazio: PathBuf::from("/dados/projetos/a/git-vazio"),
+            arquivos_de_preparacao: Vec::new(),
+            quarentena: None,
+            git: None,
+            binarios_e_runtime: Vec::new(),
+            leitura_de_sistema: Vec::new(),
+            mach_lookup: Vec::new(),
+            pseudoterminal: false,
+            rede: RedeDoPerfil::SoProxy { porta: 18443 },
+            home: HomeDoPerfil {
+                caminho: PathBuf::from("/pessoa"),
+                e_o_real: false,
+            },
+            pastas_sensiveis_do_home: Vec::new(),
+            dados_do_app: PathBuf::from("/dados"),
+            padroes_extras_de_segredo: Vec::new(),
+            marcador_de_medicao: None,
+        };
+
+        // Todo o intervalo ASCII (0x00..=0x7F), menos `/` (separador de
+        // caminho: embuti-lo criaria outro segmento, não o cenário "um
+        // caractere dentro de um segmento" que este teste quer comparar).
+        for ponto in 0u32..=0x7F {
+            if ponto == u32::from('/') {
+                continue;
+            }
+            let c = char::from_u32(ponto).expect("todo ponto ASCII é um char válido");
+            let caminho = format!("/trabalho/pro{c}jeto");
+
+            let recusado_pelo_nucleo = matches!(
+                squad_core::projeto::pasta::validar(&ctx_base(PathBuf::from(&caminho))),
+                Err(ErroDePasta::CaractereNaoSuportado { caractere }) if caractere == c
+            );
+            let recusado_pelo_gerador = matches!(
+                gerar(&entrada_base(PathBuf::from(&caminho))),
+                Err(ErroDoPerfil::CaminhoComCaractereNaoSuportado { caractere, .. }) if caractere == c
+            );
+            assert_eq!(
+                recusado_pelo_nucleo, recusado_pelo_gerador,
+                "núcleo e gerador SBPL divergem sobre o caractere U+{ponto:04X} \
+                 ({c:?}): núcleo recusou = {recusado_pelo_nucleo}, \
+                 gerador recusou = {recusado_pelo_gerador}"
+            );
+        }
+    }
+
     /// Roda um `git` de ESCRITA (init, add, commit, worktree) para montar
     /// o cenário do teste. Usa o mesmo ambiente de leitura
     /// (`GIT_CONFIG_GLOBAL` no arquivo vazio, sem `HOME`): escrever

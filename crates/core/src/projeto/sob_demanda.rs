@@ -26,6 +26,16 @@ use crate::projeto::{IdDeProjeto, ModoDeAutenticacao};
 /// Dados do cadastro, como o app recebeu da tela (ou do arquivo). A pasta
 /// já chega canônica e já passou por [`crate::projeto::pasta::validar`]:
 /// este módulo não repete aquela validação, só guarda o caminho.
+///
+/// **Risco (N2, TSR pergunta P2):** este tipo não conhece os campos da
+/// fatia 1 (hospedagem, repositórios, esteiras). O adaptador que escreve
+/// `projeto.toml` (`squad_adapters::projeto::config_toml::escrever`)
+/// substitui o arquivo inteiro a partir deste tipo, então um campo da
+/// fatia 1 presente no arquivo em disco **é apagado** no primeiro save
+/// de um projeto sob demanda, se este tipo não for estendido primeiro.
+/// Quem fizer T3/T4 da fatia 1 precisa estender `DadosDoCadastro` e o
+/// DTO do `config_toml` antes de qualquer save do sob demanda poder
+/// coexistir com um `projeto.toml` que também tem hospedagem e esteira.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DadosDoCadastro {
     pub nome: String,
@@ -177,6 +187,17 @@ fn extrair_host(autoridade: &str) -> String {
 /// depois, já no caminho, não conta — por isso
 /// `http://exemplo.invalido/@localhost` é recusado por não ser loopback,
 /// nunca por credencial embutida).
+///
+/// **Nota (N7, decisão 008 seção 3.1):** esta função só valida; ela
+/// **não** normaliza o host para o literal `localhost`. `127.0.0.1`,
+/// `::1`, `LOCALHOST` (maiúsculas) e `localhost.` (com ponto final) são
+/// todos aceitos aqui como formas equivalentes de loopback, mas o perfil
+/// SBPL do Seatbelt só aceita o literal exato `localhost:<porta>` — IP
+/// literal é recusado na carga do perfil, por erro de sintaxe (TSR 7.3).
+/// Quem monta o perfil de rede a partir do endereço cadastrado (SD-04,
+/// proxy; SD-05, processo do harness) precisa traduzir qualquer uma
+/// dessas formas aceitas aqui para o literal `localhost` antes de gerar
+/// o perfil, ou a sessão nunca vai conseguir abrir.
 fn validar_endereco(endereco: &str) -> Result<(), ErroDeEndereco> {
     let (esquema, resto) = endereco
         .split_once("://")
@@ -218,7 +239,8 @@ fn nome_do_aviso(aviso: AvisoObrigatorio) -> &'static str {
 /// - [`AvisoObrigatorio::ProvedorDoEnderecoEChave`]: só no endereço e chave
 ///   (CA34).
 /// - [`AvisoObrigatorio::LocalhostAmplo`]: propriedade do perfil de rede do
-///   harness (por exemplo, OpenCode), independe do modo de autenticação.
+///   harness (por exemplo, um harness cujo perfil libera loopback em
+///   qualquer porta), independe do modo de autenticação.
 fn aviso_se_aplica(aviso: AvisoObrigatorio, modo: ModoDeAutenticacao) -> bool {
     match aviso {
         AvisoObrigatorio::AcessoAoKeychain => modo == ModoDeAutenticacao::LoginOficial,
@@ -294,10 +316,13 @@ mod testes {
     use crate::catalogo::{Disponibilidade, ModoDeAutenticacaoOferecido};
     use crate::sessao::CategoriaDeModo;
 
-    fn harness_claude_code_login_oficial() -> DescricaoDeHarness {
+    // N9: ids e rótulos de harness neutros nas fixtures (`harness-a`,
+    // `harness-b`), como `catalogo.rs` já faz, para a busca de nome de
+    // produto (CA18/CA38) não encontrar ruído de teste.
+    fn harness_a_login_oficial() -> DescricaoDeHarness {
         DescricaoDeHarness {
-            id: IdDeHarness::novo("claude-code"),
-            rotulo: "Claude Code".to_string(),
+            id: IdDeHarness::novo("harness-a"),
+            rotulo: "Harness A".to_string(),
             disponibilidade: Disponibilidade::Disponivel,
             categorias: vec![CategoriaDeModo::Plano, CategoriaDeModo::Manual],
             modos_de_autenticacao: vec![
@@ -319,10 +344,10 @@ mod testes {
         }
     }
 
-    fn harness_opencode_endereco_e_chave() -> DescricaoDeHarness {
+    fn harness_b_endereco_e_chave() -> DescricaoDeHarness {
         DescricaoDeHarness {
-            id: IdDeHarness::novo("opencode"),
-            rotulo: "OpenCode".to_string(),
+            id: IdDeHarness::novo("harness-b"),
+            rotulo: "Harness B".to_string(),
             disponibilidade: Disponibilidade::Disponivel,
             categorias: vec![CategoriaDeModo::Manual],
             modos_de_autenticacao: vec![ModoDeAutenticacaoOferecido {
@@ -355,7 +380,7 @@ mod testes {
     // o resto é opcional. A pasta em si é validada por `projeto::pasta`.
     #[test]
     fn cadastro_minimo_de_login_oficial_com_avisos_confirmados_e_aceito() {
-        let h = harness_claude_code_login_oficial();
+        let h = harness_a_login_oficial();
         let mut dados = dados_minimos(&h.id, ModoDeAutenticacao::LoginOficial);
         dados.avisos_confirmados = vec![AvisoObrigatorio::AcessoAoKeychain];
         assert!(validar(&dados, &h).is_ok());
@@ -363,7 +388,7 @@ mod testes {
 
     #[test]
     fn nome_vazio_ou_so_espaco_e_recusado() {
-        let h = harness_claude_code_login_oficial();
+        let h = harness_a_login_oficial();
         for nome in ["", "   ", "\t\n"] {
             let mut dados = dados_minimos(&h.id, ModoDeAutenticacao::LoginOficial);
             dados.nome = nome.to_string();
@@ -374,7 +399,7 @@ mod testes {
 
     #[test]
     fn harness_de_id_diferente_do_catalogo_e_recusado() {
-        let h = harness_claude_code_login_oficial();
+        let h = harness_a_login_oficial();
         let dados = dados_minimos(
             &IdDeHarness::novo("outro-harness"),
             ModoDeAutenticacao::LoginOficial,
@@ -388,7 +413,7 @@ mod testes {
     // CA39: só modos medidos (declarados disponíveis no perfil) são aceitos.
     #[test]
     fn modo_de_autenticacao_indisponivel_e_recusado() {
-        let h = harness_claude_code_login_oficial();
+        let h = harness_a_login_oficial();
         let mut dados = dados_minimos(&h.id, ModoDeAutenticacao::EnderecoEChave);
         dados.endereco = Some("https://exemplo.invalido".to_string());
         dados.referencia_da_chave_no_cofre = Some("ref-1".to_string());
@@ -402,7 +427,7 @@ mod testes {
 
     #[test]
     fn endereco_e_chave_sem_endereco_ou_sem_referencia_e_recusado() {
-        let h = harness_opencode_endereco_e_chave();
+        let h = harness_b_endereco_e_chave();
         let mut sem_endereco = dados_minimos(&h.id, ModoDeAutenticacao::EnderecoEChave);
         sem_endereco.referencia_da_chave_no_cofre = Some("ref-1".to_string());
         sem_endereco.limite_diario = Some(10);
@@ -426,7 +451,7 @@ mod testes {
 
     #[test]
     fn so_espaco_no_endereco_ou_na_referencia_conta_como_vazio() {
-        let h = harness_opencode_endereco_e_chave();
+        let h = harness_b_endereco_e_chave();
         let mut dados = dados_minimos(&h.id, ModoDeAutenticacao::EnderecoEChave);
         dados.endereco = Some("   ".to_string());
         dados.referencia_da_chave_no_cofre = Some("ref-1".to_string());
@@ -535,7 +560,7 @@ mod testes {
     // da referência da chave, com o erro tipado repassado.
     #[test]
     fn cadastro_com_http_fora_de_loopback_e_recusado() {
-        let h = harness_opencode_endereco_e_chave();
+        let h = harness_b_endereco_e_chave();
         let mut dados = dados_minimos(&h.id, ModoDeAutenticacao::EnderecoEChave);
         dados.endereco = Some("http://exemplo.invalido".to_string());
         dados.referencia_da_chave_no_cofre = Some("ref-1".to_string());
@@ -552,7 +577,7 @@ mod testes {
 
     #[test]
     fn cadastro_com_http_em_loopback_e_aceito() {
-        let h = harness_opencode_endereco_e_chave();
+        let h = harness_b_endereco_e_chave();
         let mut dados = dados_minimos(&h.id, ModoDeAutenticacao::EnderecoEChave);
         dados.endereco = Some("http://localhost:11434".to_string());
         dados.referencia_da_chave_no_cofre = Some("ref-1".to_string());
@@ -564,11 +589,11 @@ mod testes {
         assert!(validar(&dados, &h).is_ok());
     }
 
-    // CA41: aviso do Keychain exigido no login oficial do Claude Code; sem
+    // CA41: aviso do Keychain exigido no login oficial do harness A; sem
     // confirmação, nada é salvo.
     #[test]
     fn aviso_do_keychain_nao_confirmado_impede_salvar_e_confirmado_libera() {
-        let h = harness_claude_code_login_oficial();
+        let h = harness_a_login_oficial();
         let dados = dados_minimos(&h.id, ModoDeAutenticacao::LoginOficial);
         assert_eq!(
             validar(&dados, &h),
@@ -583,7 +608,7 @@ mod testes {
     // estiver presente nos avisos_confirmados desta chamada.
     #[test]
     fn trocar_de_modo_e_voltar_exige_o_aviso_de_novo() {
-        let h = harness_claude_code_login_oficial();
+        let h = harness_a_login_oficial();
         // No modo endereço e chave, o aviso do Keychain não se aplica.
         let mut em_endereco = dados_minimos(&h.id, ModoDeAutenticacao::EnderecoEChave);
         em_endereco.endereco = Some("https://exemplo.invalido".to_string());
@@ -612,10 +637,10 @@ mod testes {
     }
 
     // CA34: aviso do provedor de endereço e chave, mais o localhost amplo
-    // do OpenCode (pergunta 8 da spec), os dois exigidos juntos.
+    // do harness B (pergunta 8 da spec), os dois exigidos juntos.
     #[test]
-    fn endereco_e_chave_no_opencode_exige_os_dois_avisos() {
-        let h = harness_opencode_endereco_e_chave();
+    fn endereco_e_chave_no_harness_b_exige_os_dois_avisos() {
+        let h = harness_b_endereco_e_chave();
         let completos = |confirmados: Vec<AvisoObrigatorio>| {
             let mut dados = dados_minimos(&h.id, ModoDeAutenticacao::EnderecoEChave);
             dados.endereco = Some("https://exemplo.invalido".to_string());
@@ -649,7 +674,7 @@ mod testes {
     // `consumo::ConfiguracaoDeConsumo` já prova isso; aqui só a integração).
     #[test]
     fn endereco_e_chave_sem_limite_diario_e_recusado_via_consumo() {
-        let h = harness_opencode_endereco_e_chave();
+        let h = harness_b_endereco_e_chave();
         let mut dados = dados_minimos(&h.id, ModoDeAutenticacao::EnderecoEChave);
         dados.endereco = Some("https://exemplo.invalido".to_string());
         dados.referencia_da_chave_no_cofre = Some("ref-1".to_string());
@@ -665,7 +690,7 @@ mod testes {
 
     #[test]
     fn login_oficial_pode_ficar_sem_limite_diario() {
-        let h = harness_claude_code_login_oficial();
+        let h = harness_a_login_oficial();
         let mut dados = dados_minimos(&h.id, ModoDeAutenticacao::LoginOficial);
         dados.avisos_confirmados = vec![AvisoObrigatorio::AcessoAoKeychain];
         assert!(validar(&dados, &h).is_ok());
@@ -673,7 +698,7 @@ mod testes {
 
     #[test]
     fn avisos_aplicaveis_filtra_pelo_modo() {
-        let h = harness_claude_code_login_oficial();
+        let h = harness_a_login_oficial();
         assert_eq!(
             avisos_aplicaveis(&h, ModoDeAutenticacao::LoginOficial),
             vec![AvisoObrigatorio::AcessoAoKeychain]
