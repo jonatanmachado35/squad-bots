@@ -10,7 +10,10 @@ empresa envolvido: não use outro servidor de memória de empresa.
   em outro projeto e mistura os conhecimentos.
 - Nunca `global: true`.
 - Leia primeiro: `_rules/regras-inegociaveis.md`, `concepts/visao-do-produto.md`, as decisões
-  `decisions/001` a `008` e `specs/001-fatia-devops-esteira.md` (v6).
+  `decisions/001` a `009`, e depois o que a seção "Onde estamos" abaixo indicar para a fatia
+  atual. A spec 002 e o TSR do sob demanda também têm cópia no repositório (`specs/` e `tsr/`),
+  para quando o servidor do ai-memory (que roda no Docker) não estiver no ar. Em divergência,
+  a memória vence.
 - Não gravar na memória credenciais, tokens, dados pessoais nem dados de clientes de terceiros.
 <!-- END:ai-memory-scope -->
 
@@ -38,6 +41,34 @@ Fonte: página `_rules/regras-inegociaveis.md` do ai-memory. Em caso de divergê
 <!-- END:regras-inegociaveis -->
 
 <!-- BEGIN:convencoes -->
+## Onde estamos
+
+**Atualize esta seção a cada merge na `main`**, no mesmo PR da tarefa. É o único lugar que diz
+o que já foi feito; sem ela, um agent novo não sabe por onde continuar.
+
+Situação em 2026-12-11:
+
+- **Fatia atual: fatia 2, modo sob demanda.** Contrato: `specs/002-fatia-sob-demanda.md` (v1.2,
+  aceita; CA37 a CA64) e `tsr/tsr-20261209-sob-demanda.md` (aprovado; tarefas SD-01 a SD-14 na
+  seção 10, decisões do dono nas seções 12.1 e 14). Base: parecer
+  `adr/adr-20261209-acp-modo-sob-demanda.md` e ADR `adr/adr-20261117-adr-portas-adaptadores.md`
+  (seções 2.1, 2.2, 3.1, 8).
+- **Prontas e mergeadas:** SD-01 (domínio da sessão no `squad_core`, PR 7) e SD-03 (perfil do
+  Seatbelt em negação por padrão e `sonda_isolamento`, PR 8).
+- **Próximas, sem tela:** SD-02 (projeto, pasta e catálogo; inclui as decisões 1 e 2 da seção
+  12.1 do TSR) e SD-04 (proxy de domínios). Depois SD-05 a SD-11 e SD-14, na ordem de
+  dependência da seção 10 do TSR.
+- **Bloqueadas:** SD-12 e SD-13 (interface), até existir o design das telas do sob demanda
+  (pergunta 16 da spec 002); o `DESIGN.md` e a pasta `design/` são de outra sessão.
+- **Parada:** fatia 1 (devops vigilante), até o dono decidir onde a esteira-cobaia roda (spec
+  001 v9.2).
+
+**Fluxo de cada tarefa:** uma branch a partir da `dev` com o identificador no nome
+(`feat/SD-02-...`), o agent de código implementa contra os critérios do TSR, outro agent revisa
+contra a mesma tabela, `./scripts/portao.sh` verde, commit local, e **o dono faz o push e o
+merge**. O corpo da PR traz a tabela de critérios com a verificação de cada um e o resultado do
+portão. Depois do merge, a `dev` avança até a `main` (`git merge --ff-only origin/main`).
+
 ## Convenções deste repositório
 
 Registradas na T2. Cada uma existe porque a ausência dela já custou alguma coisa.
