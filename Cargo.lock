@@ -2857,6 +2857,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "squad_apoio_testes"
+version = "0.1.0"
+dependencies = [
+ "squad_adapters",
+]
+
+[[package]]
 name = "squad_core"
 version = "0.1.0"
 

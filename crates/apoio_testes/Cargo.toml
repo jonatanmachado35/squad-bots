@@ -1,0 +1,36 @@
+[package]
+name = "squad_apoio_testes"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Binários e testes de integração de apoio (nunca dependência do app)."
+
+# Crate de APOIO A TESTES (TSR 6.3). Nunca é dependência do `app`
+# (`src-tauri`): a revisão confere por busca que `src-tauri/Cargo.toml` não
+# cita `squad_apoio_testes`. Os testes de integração que precisam dos
+# binários de apoio moram aqui porque `CARGO_BIN_EXE_*` só existe para
+# testes do mesmo pacote.
+
+[lib]
+name = "squad_apoio_testes"
+path = "src/lib.rs"
+
+# Sonda de isolamento: tenta ler, escrever, renomear, criar hardlink,
+# conectar por TCP e por socket unix, abrir URL, mandar Apple Event e
+# resolver nome, e imprime o resultado de cada tentativa em linhas
+# legíveis por máquina. É o que os testes AM rodam sob o perfil do
+# Seatbelt.
+[[bin]]
+name = "sonda_isolamento"
+path = "src/bin/sonda_isolamento.rs"
+
+# Os testes de integração usam o gerador e a execução do Seatbelt.
+[dev-dependencies]
+squad_adapters = { path = "../adapters" }
+
+# Herda `[workspace.lints.clippy]` da raiz: vale também para os binários de
+# apoio de teste (achado N7 da fatia 1).
+[lints]
+workspace = true
