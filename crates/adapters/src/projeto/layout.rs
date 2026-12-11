@@ -10,11 +10,21 @@
 //! de verdade é quem chama (a fábrica da sessão, SD-05 em diante), porque
 //! criar o diretório é um efeito colateral que precisa acontecer no
 //! momento certo da abertura da sessão, não na hora de calcular o caminho.
+//!
+//! BUG-05: `IdDeProjeto` e `IdDeHarness` não validam o conteúdo no
+//! construtor (a SD-01, já mergeada, usa `::novo` livremente para ids
+//! sintéticos de teste). Como [`layout`] concatena os dois diretamente no
+//! caminho, um id com `..`, `/`, `\` ou vazio escaparia de `<dados>`. Por
+//! isso [`layout`] valida os dois ids na fronteira
+//! (`squad_core::projeto::validar_segmento_de_id`) antes de montar
+//! qualquer caminho, e devolve [`ErroDeLayout`] em vez de aceitar
+//! qualquer id.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use squad_core::catalogo::IdDeHarness;
-use squad_core::projeto::IdDeProjeto;
+use squad_core::projeto::{ErroDeSegmentoDeId, IdDeProjeto, validar_segmento_de_id};
 
 /// Caminhos do layout de um projeto, já calculados a partir da pasta de
 /// dados do app e dos identificadores de projeto e de harness.
@@ -37,24 +47,68 @@ pub struct LayoutDoProjeto {
     pub quarentena: PathBuf,
 }
 
+/// Qual dos dois ids falhou a validação do segmento de caminho (BUG-05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CampoDeId {
+    Projeto,
+    Harness,
+}
+
+impl fmt::Display for CampoDeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Projeto => "projeto",
+            Self::Harness => "harness",
+        })
+    }
+}
+
+/// Falha ao montar o layout: um dos ids não é um segmento de caminho
+/// válido (BUG-05). Nomeia o campo e o motivo (CA1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ErroDeLayout {
+    pub campo: CampoDeId,
+    pub motivo: ErroDeSegmentoDeId,
+}
+
+impl fmt::Display for ErroDeLayout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "id do {} inválido: {}", self.campo, self.motivo)
+    }
+}
+
+impl std::error::Error for ErroDeLayout {}
+
 /// Monta o layout para um projeto e harness, a partir da pasta de dados do
 /// app (`<dados>`). Não cria nenhum diretório: puro cálculo de caminho.
-#[must_use]
+///
+/// Valida os dois ids como segmentos de caminho (BUG-05) antes de montar
+/// qualquer `PathBuf`: um id com `..`, `/`, `\`, vazio ou com caractere
+/// fora do conjunto fechado é recusado, em vez de ser concatenado no
+/// caminho e escapar de `<dados>`.
 pub fn layout(
     dados_do_app: &Path,
     projeto: &IdDeProjeto,
     harness: &IdDeHarness,
-) -> LayoutDoProjeto {
+) -> Result<LayoutDoProjeto, ErroDeLayout> {
+    validar_segmento_de_id(projeto.como_str()).map_err(|motivo| ErroDeLayout {
+        campo: CampoDeId::Projeto,
+        motivo,
+    })?;
+    validar_segmento_de_id(harness.como_str()).map_err(|motivo| ErroDeLayout {
+        campo: CampoDeId::Harness,
+        motivo,
+    })?;
     let raiz = dados_do_app.join("projetos").join(projeto.como_str());
     let raiz_do_harness = raiz.join("harness").join(harness.como_str());
-    LayoutDoProjeto {
+    Ok(LayoutDoProjeto {
         gitconfig_vazio: raiz.join("gitconfig-vazio"),
         quarentena: raiz.join("quarentena.git"),
         home: raiz_do_harness.join("home"),
         tmp: raiz_do_harness.join("tmp"),
         raiz_do_harness,
         raiz,
-    }
+    })
 }
 
 /// Um arquivo de preparação do harness, dentro do seu próprio diretório de
@@ -77,9 +131,9 @@ mod testes {
         let claude = IdDeHarness::novo("claude-code");
         let opencode = IdDeHarness::novo("opencode");
 
-        let l_p1_claude = layout(dados, &p1, &claude);
-        let l_p1_opencode = layout(dados, &p1, &opencode);
-        let l_p2_claude = layout(dados, &p2, &claude);
+        let l_p1_claude = layout(dados, &p1, &claude).expect("id válido");
+        let l_p1_opencode = layout(dados, &p1, &opencode).expect("id válido");
+        let l_p2_claude = layout(dados, &p2, &claude).expect("id válido");
 
         // Mesmo projeto, harnesses diferentes: diretórios diferentes.
         assert_ne!(l_p1_claude.home, l_p1_opencode.home);
@@ -111,8 +165,8 @@ mod testes {
         let claude = IdDeHarness::novo("claude-code");
         let opencode = IdDeHarness::novo("opencode");
 
-        let l_claude = layout(dados, &p1, &claude);
-        let l_opencode = layout(dados, &p1, &opencode);
+        let l_claude = layout(dados, &p1, &claude).expect("id válido");
+        let l_opencode = layout(dados, &p1, &opencode).expect("id válido");
 
         // O arquivo git vazio e a quarentena são do projeto, não do
         // harness: um commit sintético não deve mudar de destino se o
@@ -126,12 +180,60 @@ mod testes {
         let dados = Path::new("/dados");
         let p1 = IdDeProjeto::novo("projeto-1");
         let opencode = IdDeHarness::novo("opencode");
-        let l = layout(dados, &p1, &opencode);
+        let l = layout(dados, &p1, &opencode).expect("id válido");
         let caminho = arquivo_de_preparacao(&l, "permissao.json");
         assert_eq!(
             caminho,
             Path::new("/dados/projetos/projeto-1/harness/opencode/permissao.json")
         );
         assert!(caminho.starts_with(&l.raiz_do_harness));
+    }
+
+    // BUG-05: um id de projeto com ".." é recusado ANTES de qualquer
+    // caminho ser montado — não escapa de `<dados>`.
+    #[test]
+    fn id_de_projeto_com_segmento_relativo_e_recusado() {
+        let dados = Path::new("/dados");
+        let malicioso = IdDeProjeto::novo("../../etc");
+        let claude = IdDeHarness::novo("claude-code");
+        assert_eq!(
+            layout(dados, &malicioso, &claude),
+            Err(ErroDeLayout {
+                campo: CampoDeId::Projeto,
+                motivo: squad_core::projeto::ErroDeSegmentoDeId::CaractereInvalido {
+                    caractere: '.'
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn id_de_harness_com_barra_e_recusado() {
+        let dados = Path::new("/dados");
+        let p1 = IdDeProjeto::novo("projeto-1");
+        let malicioso = IdDeHarness::novo("a/../b");
+        assert_eq!(
+            layout(dados, &p1, &malicioso),
+            Err(ErroDeLayout {
+                campo: CampoDeId::Harness,
+                motivo: squad_core::projeto::ErroDeSegmentoDeId::CaractereInvalido {
+                    caractere: '/'
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn id_vazio_e_recusado() {
+        let dados = Path::new("/dados");
+        let vazio = IdDeProjeto::novo("");
+        let claude = IdDeHarness::novo("claude-code");
+        assert_eq!(
+            layout(dados, &vazio, &claude),
+            Err(ErroDeLayout {
+                campo: CampoDeId::Projeto,
+                motivo: squad_core::projeto::ErroDeSegmentoDeId::Vazio,
+            })
+        );
     }
 }

@@ -18,10 +18,28 @@ use serde::{Deserialize, Serialize};
 
 use squad_core::catalogo::{AvisoObrigatorio, IdDeHarness};
 use squad_core::projeto::sob_demanda::DadosDoCadastro;
-use squad_core::projeto::{IdDeProjeto, ModoDeAutenticacao};
+use squad_core::projeto::{
+    ErroDeSegmentoDeId, IdDeProjeto, ModoDeAutenticacao, validar_segmento_de_id,
+};
 
 /// Nome fixo do arquivo dentro de `<dados>/projetos/<id>/`.
 pub const NOME_DO_ARQUIVO: &str = "projeto.toml";
+
+/// Qual campo de id falhou a validação ao ler o arquivo (BUG-05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CampoDeId {
+    Projeto,
+    Harness,
+}
+
+impl fmt::Display for CampoDeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Projeto => "id",
+            Self::Harness => "harness",
+        })
+    }
+}
 
 /// Falha de leitura, escrita ou formato do `projeto.toml`. Cada variante
 /// nomeia o que falhou (CA1).
@@ -35,6 +53,15 @@ pub enum ErroDeConfiguracao {
     Serializacao(toml::ser::Error),
     /// A pasta de trabalho guardada não é texto UTF-8 válido.
     CaminhoNaoUtf8,
+    /// O campo `id` ou `harness` do arquivo não é um segmento de caminho
+    /// válido (BUG-05): o `layout` concatena os dois diretamente no
+    /// caminho, e um arquivo corrompido ou editado à mão com `..`, `/` ou
+    /// vazio nesses campos escaparia de `<dados>`. Recusado na leitura,
+    /// antes de qualquer uso do id.
+    IdInvalido {
+        campo: CampoDeId,
+        motivo: ErroDeSegmentoDeId,
+    },
 }
 
 impl fmt::Display for ErroDeConfiguracao {
@@ -44,6 +71,9 @@ impl fmt::Display for ErroDeConfiguracao {
             Self::FormatoInvalido(e) => write!(f, "projeto.toml em formato inválido: {e}"),
             Self::Serializacao(e) => write!(f, "falha ao gerar o projeto.toml: {e}"),
             Self::CaminhoNaoUtf8 => f.write_str("a pasta de trabalho não é texto UTF-8 válido"),
+            Self::IdInvalido { campo, motivo } => {
+                write!(f, "campo `{campo}` do projeto.toml inválido: {motivo}")
+            }
         }
     }
 }
@@ -54,7 +84,7 @@ impl std::error::Error for ErroDeConfiguracao {
             Self::Io { fonte, .. } => Some(fonte),
             Self::FormatoInvalido(e) => Some(e),
             Self::Serializacao(e) => Some(e),
-            Self::CaminhoNaoUtf8 => None,
+            Self::CaminhoNaoUtf8 | Self::IdInvalido { .. } => None,
         }
     }
 }
@@ -159,8 +189,21 @@ fn para_toml(dados: &DadosDoCadastro) -> Result<ProjetoToml, ErroDeConfiguracao>
     })
 }
 
-fn de_toml(t: ProjetoToml) -> DadosDoCadastro {
-    DadosDoCadastro {
+/// BUG-05: o `id` e o `harness` lidos do arquivo são concatenados em
+/// caminho por `squad_adapters::projeto::layout::layout`. Um arquivo
+/// corrompido ou editado à mão com `..`, `/` ou vazio nesses dois campos
+/// escaparia de `<dados>`; por isso os dois são validados aqui, na
+/// leitura, antes de entrarem no `DadosDoCadastro`.
+fn de_toml(t: ProjetoToml) -> Result<DadosDoCadastro, ErroDeConfiguracao> {
+    validar_segmento_de_id(&t.id).map_err(|motivo| ErroDeConfiguracao::IdInvalido {
+        campo: CampoDeId::Projeto,
+        motivo,
+    })?;
+    validar_segmento_de_id(&t.harness).map_err(|motivo| ErroDeConfiguracao::IdInvalido {
+        campo: CampoDeId::Harness,
+        motivo,
+    })?;
+    Ok(DadosDoCadastro {
         nome: t.nome,
         id: IdDeProjeto::novo(t.id),
         pasta_de_trabalho: t.pasta_de_trabalho.into(),
@@ -175,7 +218,7 @@ fn de_toml(t: ProjetoToml) -> DadosDoCadastro {
             .map(AvisoObrigatorio::from)
             .collect(),
         padroes_extras_de_segredo: t.padroes_de_segredo_extras,
-    }
+    })
 }
 
 /// Escreve o `projeto.toml` no caminho dado (normalmente
@@ -199,7 +242,7 @@ pub fn ler(caminho: &Path) -> Result<DadosDoCadastro, ErroDeConfiguracao> {
         fonte,
     })?;
     let dto: ProjetoToml = toml::from_str(&texto).map_err(ErroDeConfiguracao::FormatoInvalido)?;
-    Ok(de_toml(dto))
+    de_toml(dto)
 }
 
 #[cfg(test)]
@@ -308,6 +351,50 @@ campo_que_nao_existe = "valor"
     fn arquivo_ausente_e_erro_de_io() {
         let caminho = arquivo_temporario("ausente");
         assert!(matches!(ler(&caminho), Err(ErroDeConfiguracao::Io { .. })));
+    }
+
+    // BUG-05: um `id` com ".." no arquivo é recusado na leitura, antes de
+    // entrar em qualquer `DadosDoCadastro` que o `layout` usaria depois.
+    #[test]
+    fn id_com_segmento_relativo_no_arquivo_e_recusado() {
+        let caminho = arquivo_temporario("id-malicioso");
+        let texto = r#"
+nome = "x"
+id = "../../etc"
+pasta_de_trabalho = "/trabalho/x"
+harness = "claude-code"
+modo_de_autenticacao = "login_oficial"
+"#;
+        fs::write(&caminho, texto).expect("escrever texto cru");
+        assert!(matches!(
+            ler(&caminho),
+            Err(ErroDeConfiguracao::IdInvalido {
+                campo: CampoDeId::Projeto,
+                ..
+            })
+        ));
+        let _ = fs::remove_file(&caminho);
+    }
+
+    #[test]
+    fn harness_com_barra_no_arquivo_e_recusado() {
+        let caminho = arquivo_temporario("harness-malicioso");
+        let texto = r#"
+nome = "x"
+id = "p1"
+pasta_de_trabalho = "/trabalho/x"
+harness = "a/b"
+modo_de_autenticacao = "login_oficial"
+"#;
+        fs::write(&caminho, texto).expect("escrever texto cru");
+        assert!(matches!(
+            ler(&caminho),
+            Err(ErroDeConfiguracao::IdInvalido {
+                campo: CampoDeId::Harness,
+                ..
+            })
+        ));
+        let _ = fs::remove_file(&caminho);
     }
 
     #[test]
