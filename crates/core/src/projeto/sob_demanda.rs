@@ -62,6 +62,9 @@ pub enum ErroDeCadastro {
     EnderecoObrigatorio,
     /// Modo endereço e chave sem referência de chave no cofre.
     ReferenciaDaChaveObrigatoria,
+    /// O endereço não passa a validação da CA34 (esquema, host de
+    /// loopback exigido para `http://`, credencial embutida).
+    Endereco(ErroDeEndereco),
     /// Um aviso obrigatório para esta combinação de harness e modo ainda
     /// não foi confirmado: sem a confirmação, nada é salvo (CA41, CA34).
     AvisoNaoConfirmado(AvisoObrigatorio),
@@ -82,6 +85,7 @@ impl fmt::Display for ErroDeCadastro {
             Self::ReferenciaDaChaveObrigatoria => {
                 f.write_str("o modo endereço e chave exige a referência da chave no cofre")
             }
+            Self::Endereco(e) => e.fmt(f),
             Self::AvisoNaoConfirmado(aviso) => {
                 write!(
                     f,
@@ -95,6 +99,107 @@ impl fmt::Display for ErroDeCadastro {
 }
 
 impl std::error::Error for ErroDeCadastro {}
+
+/// Falha de validação do campo `endereco` (CA34; decisão 008 seção 3.1,
+/// "Sintaxe do destino de loopback"). Pura: nenhuma resolução de nome,
+/// nenhum I/O.
+///
+/// **Hosts de loopback aceitos para `http://`:** só os três literais que a
+/// decisão 008 fixou depois do S-D2 — `localhost`, `127.0.0.1` e `::1`
+/// (sem distinção de maiúsculas, aceitando ponto final e os colchetes do
+/// IPv6) — porque é exatamente o que o perfil SBPL aceita na carga
+/// (`localhost:<porta>`; IP literal é recusado por erro de sintaxe, não
+/// por negação em tempo de execução). Uma faixa mais ampla (por exemplo
+/// `127.0.0.0/8`) aceitaria no cadastro um host que o perfil de rede
+/// nunca vai conseguir liberar depois — ver divergência registrada no
+/// checkpoint do ciclo desta correção.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErroDeEndereco {
+    /// Esquema diferente de `http` e `https`.
+    EsquemaNaoSuportado,
+    /// O endereço não tem esquema (`http://` ou `https://`).
+    SemEsquema,
+    /// O host está vazio.
+    HostVazio,
+    /// O endereço tem credencial embutida (`usuario:senha@`).
+    CredencialEmbutida,
+    /// `http://` fora de loopback: a decisão 008 exige `https://`.
+    HttpForaDeLoopback,
+}
+
+impl fmt::Display for ErroDeEndereco {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EsquemaNaoSuportado => {
+                f.write_str("o endereço só aceita os esquemas http e https")
+            }
+            Self::SemEsquema => {
+                f.write_str("o endereço precisa de um esquema (http:// ou https://)")
+            }
+            Self::HostVazio => f.write_str("o endereço não tem um host"),
+            Self::CredencialEmbutida => {
+                f.write_str("o endereço não pode ter credencial embutida (usuario:senha@)")
+            }
+            Self::HttpForaDeLoopback => f.write_str(
+                "http:// só é aceito quando o host é de loopback (localhost, 127.0.0.1 \
+                 ou ::1); fora disso, use https://",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ErroDeEndereco {}
+
+/// Hosts de loopback aceitos pela decisão 008, comparados sem distinção
+/// de maiúsculas e aceitando ponto final (notação FQDN).
+fn eh_host_de_loopback(host: &str) -> bool {
+    let normalizado = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    matches!(normalizado.as_str(), "localhost" | "127.0.0.1" | "::1")
+}
+
+/// Extrai o host de uma autoridade (`host[:porta]`, com `[host]` para
+/// IPv6). A porta é livre (CA34) e não é validada aqui.
+fn extrair_host(autoridade: &str) -> String {
+    if let Some(resto) = autoridade.strip_prefix('[') {
+        match resto.find(']') {
+            Some(fim) => resto[..fim].to_string(),
+            None => String::new(),
+        }
+    } else {
+        let fim = autoridade.find(':').unwrap_or(autoridade.len());
+        autoridade[..fim].to_string()
+    }
+}
+
+/// Valida o campo `endereco` (CA34, decisão 008). Pura: nenhuma resolução
+/// de nome, nenhum I/O. A autoridade é tudo entre `://` e o primeiro `/`,
+/// `?` ou `#`; qualquer `@` nela é credencial embutida (o `@` que aparece
+/// depois, já no caminho, não conta — por isso
+/// `http://exemplo.invalido/@localhost` é recusado por não ser loopback,
+/// nunca por credencial embutida).
+fn validar_endereco(endereco: &str) -> Result<(), ErroDeEndereco> {
+    let (esquema, resto) = endereco
+        .split_once("://")
+        .ok_or(ErroDeEndereco::SemEsquema)?;
+    let https = match esquema.to_ascii_lowercase().as_str() {
+        "https" => true,
+        "http" => false,
+        _ => return Err(ErroDeEndereco::EsquemaNaoSuportado),
+    };
+    let fim_autoridade = resto.find(['/', '?', '#']).unwrap_or(resto.len());
+    let autoridade = &resto[..fim_autoridade];
+    if autoridade.contains('@') {
+        return Err(ErroDeEndereco::CredencialEmbutida);
+    }
+    let host = extrair_host(autoridade);
+    if host.is_empty() {
+        return Err(ErroDeEndereco::HostVazio);
+    }
+    if !https && !eh_host_de_loopback(&host) {
+        return Err(ErroDeEndereco::HttpForaDeLoopback);
+    }
+    Ok(())
+}
 
 fn nome_do_aviso(aviso: AvisoObrigatorio) -> &'static str {
     match aviso {
@@ -165,6 +270,10 @@ pub fn validar(
         };
         if vazio(&dados.endereco) {
             return Err(ErroDeCadastro::EnderecoObrigatorio);
+        }
+        // Endereço não vazio: CA34 valida esquema e loopback para `http://`.
+        if let Some(endereco) = dados.endereco.as_deref() {
+            validar_endereco(endereco.trim()).map_err(ErroDeCadastro::Endereco)?;
         }
         if vazio(&dados.referencia_da_chave_no_cofre) {
             return Err(ErroDeCadastro::ReferenciaDaChaveObrigatoria);
@@ -326,6 +435,133 @@ mod testes {
             validar(&dados, &h),
             Err(ErroDeCadastro::EnderecoObrigatorio)
         );
+    }
+
+    // CA34: https:// é aceito para qualquer host.
+    #[test]
+    fn https_e_aceito_para_qualquer_host() {
+        for endereco in [
+            "https://exemplo.invalido",
+            "https://exemplo.invalido:8443",
+            "https://192.0.2.10",
+            "https://gateway.interno.exemplo.invalido/caminho",
+            "HTTPS://exemplo.invalido",
+        ] {
+            assert_eq!(validar_endereco(endereco), Ok(()), "{endereco}");
+        }
+    }
+
+    // CA34: http:// só é aceito em loopback (localhost, 127.0.0.1, ::1),
+    // sem distinção de maiúsculas, com ponto final e colchetes do IPv6.
+    #[test]
+    fn http_em_loopback_e_aceito_nas_formas_equivalentes() {
+        for endereco in [
+            "http://localhost",
+            "http://localhost:11434",
+            "http://LOCALHOST:11434",
+            "http://localhost.:11434",
+            "http://127.0.0.1",
+            "http://127.0.0.1:8080",
+            "http://[::1]",
+            "http://[::1]:8080",
+            "http://[::1]:8080/caminho",
+        ] {
+            assert_eq!(validar_endereco(endereco), Ok(()), "{endereco}");
+        }
+    }
+
+    // CA34: http:// fora de loopback é recusado — inclusive as armadilhas
+    // onde "localhost" aparece no endereço sem ser o host de verdade.
+    #[test]
+    fn http_fora_de_loopback_e_recusado_inclusive_armadilhas_de_host() {
+        for endereco in [
+            "http://exemplo.invalido",
+            "http://192.0.2.10",
+            // Subdomínio: o host é "localhost.exemplo.invalido", não
+            // "localhost".
+            "http://localhost.exemplo.invalido",
+            "http://127.0.0.1.exemplo.invalido",
+            // O "@localhost" está no CAMINHO (depois do primeiro "/"), não
+            // na autoridade: o host de verdade é "exemplo.invalido".
+            "http://exemplo.invalido/@localhost",
+            "http://exemplo.invalido:8080",
+        ] {
+            assert_eq!(
+                validar_endereco(endereco),
+                Err(ErroDeEndereco::HttpForaDeLoopback),
+                "{endereco}"
+            );
+        }
+    }
+
+    #[test]
+    fn esquema_diferente_de_http_e_https_e_recusado() {
+        for endereco in [
+            "ftp://exemplo.invalido",
+            "ws://localhost:11434",
+            "localhost",
+        ] {
+            let esperado = if endereco.contains("://") {
+                ErroDeEndereco::EsquemaNaoSuportado
+            } else {
+                ErroDeEndereco::SemEsquema
+            };
+            assert_eq!(validar_endereco(endereco), Err(esperado), "{endereco}");
+        }
+    }
+
+    #[test]
+    fn endereco_sem_host_e_recusado() {
+        assert_eq!(validar_endereco("https://"), Err(ErroDeEndereco::HostVazio));
+        assert_eq!(validar_endereco("http://"), Err(ErroDeEndereco::HostVazio));
+    }
+
+    // CA34: credencial embutida na autoridade é recusada, mesmo em https.
+    #[test]
+    fn credencial_embutida_na_autoridade_e_recusada() {
+        for endereco in [
+            "https://usuario:senha@exemplo.invalido",
+            "http://usuario:senha@localhost",
+        ] {
+            assert_eq!(
+                validar_endereco(endereco),
+                Err(ErroDeEndereco::CredencialEmbutida),
+                "{endereco}"
+            );
+        }
+    }
+
+    // CA34, integrado em validar(): o endereço inválido é recusado antes
+    // da referência da chave, com o erro tipado repassado.
+    #[test]
+    fn cadastro_com_http_fora_de_loopback_e_recusado() {
+        let h = harness_opencode_endereco_e_chave();
+        let mut dados = dados_minimos(&h.id, ModoDeAutenticacao::EnderecoEChave);
+        dados.endereco = Some("http://exemplo.invalido".to_string());
+        dados.referencia_da_chave_no_cofre = Some("ref-1".to_string());
+        dados.limite_diario = Some(10);
+        dados.avisos_confirmados = vec![
+            AvisoObrigatorio::ProvedorDoEnderecoEChave,
+            AvisoObrigatorio::LocalhostAmplo,
+        ];
+        assert_eq!(
+            validar(&dados, &h),
+            Err(ErroDeCadastro::Endereco(ErroDeEndereco::HttpForaDeLoopback))
+        );
+    }
+
+    #[test]
+    fn cadastro_com_http_em_loopback_e_aceito() {
+        let h = harness_opencode_endereco_e_chave();
+        let mut dados = dados_minimos(&h.id, ModoDeAutenticacao::EnderecoEChave);
+        dados.endereco = Some("http://localhost:11434".to_string());
+        dados.referencia_da_chave_no_cofre = Some("ref-1".to_string());
+        dados.limite_diario = Some(10);
+        dados.avisos_confirmados = vec![
+            AvisoObrigatorio::ProvedorDoEnderecoEChave,
+            AvisoObrigatorio::LocalhostAmplo,
+        ];
+        assert!(validar(&dados, &h).is_ok());
     }
 
     // CA41: aviso do Keychain exigido no login oficial do Claude Code; sem
