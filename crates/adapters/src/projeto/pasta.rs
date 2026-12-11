@@ -164,6 +164,17 @@ pub fn posicao_no_repositorio(
 /// mais os padrões extras do projeto, com a mesma semântica de `*`/`?` e
 /// sem distinção de maiúsculas (a mesma que o gerador usa para montar o
 /// regex do SBPL, risco R4).
+///
+/// B2: fora do Unix o único chamador em produção
+/// (`varrer_recursivo`, dentro de `varrer_hardlinks_de_segredo`) é
+/// `#[cfg(unix)]`, então esta função fica sem uso nesse lado — mas o
+/// teste portável `casa_glob_respeita_asterisco_interrogacao_e_maiusculas`
+/// (sem `cfg`, roda nos três sistemas) a exercita, então o código não é
+/// morto de fato, só sem chamador em produção num alvo que não compila
+/// esta fatia (CA63: só macOS). `allow` em vez de `expect`: no alvo de
+/// teste a função É usada, e `expect(dead_code)` viraria
+/// `unfulfilled_lint_expectations` ali.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn casa_algum_padrao_de_segredo(nome: &str, padroes_extras: &[String]) -> bool {
     PADROES_BASE_DE_SEGREDO
         .iter()
@@ -174,12 +185,18 @@ fn casa_algum_padrao_de_segredo(nome: &str, padroes_extras: &[String]) -> bool {
 
 /// `*` casa qualquer sequência (inclusive vazia) sem barra; `?` casa um
 /// caractere; o resto casa literalmente. Sem distinção de maiúsculas.
+///
+/// B2: mesmo motivo de [`casa_algum_padrao_de_segredo`] — sem chamador em
+/// produção fora do Unix, mas exercitada pelo teste portável.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn casa_glob(nome: &str, padrao: &str) -> bool {
     let nome: Vec<char> = nome.chars().map(|c| c.to_ascii_lowercase()).collect();
     let padrao: Vec<char> = padrao.chars().map(|c| c.to_ascii_lowercase()).collect();
     casa_glob_rec(&nome, &padrao)
 }
 
+/// B2: mesmo motivo de [`casa_algum_padrao_de_segredo`].
+#[cfg_attr(not(unix), allow(dead_code))]
 fn casa_glob_rec(nome: &[char], padrao: &[char]) -> bool {
     match padrao.first() {
         None => nome.is_empty(),
