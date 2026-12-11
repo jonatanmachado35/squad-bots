@@ -1,0 +1,332 @@
+//! `projeto.toml` por projeto (SD-02, TSR seção 7.9).
+//!
+//! Formato TOML com `serde` e `deny_unknown_fields`: um campo desconhecido
+//! no arquivo é erro, não ignorado silenciosamente (uma versão nova do app
+//! que renomeia um campo não lê o valor antigo por engano). A chave nunca
+//! mora aqui: o arquivo guarda só `referencia_da_chave_no_cofre`, nunca o
+//! valor (CA33, decisão 008 seção 2.3). Os tipos de domínio
+//! (`squad_core::projeto::sob_demanda::DadosDoCadastro`) não dependem de
+//! `serde`; a conversão para e a partir do DTO de arquivo é deste módulo,
+//! o único lugar do adaptador que conhece o formato em disco.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use squad_core::catalogo::{AvisoObrigatorio, IdDeHarness};
+use squad_core::projeto::sob_demanda::DadosDoCadastro;
+use squad_core::projeto::{IdDeProjeto, ModoDeAutenticacao};
+
+/// Nome fixo do arquivo dentro de `<dados>/projetos/<id>/`.
+pub const NOME_DO_ARQUIVO: &str = "projeto.toml";
+
+/// Falha de leitura, escrita ou formato do `projeto.toml`. Cada variante
+/// nomeia o que falhou (CA1).
+#[derive(Debug)]
+pub enum ErroDeConfiguracao {
+    Io {
+        acao: &'static str,
+        fonte: io::Error,
+    },
+    FormatoInvalido(toml::de::Error),
+    Serializacao(toml::ser::Error),
+    /// A pasta de trabalho guardada não é texto UTF-8 válido.
+    CaminhoNaoUtf8,
+}
+
+impl fmt::Display for ErroDeConfiguracao {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io { acao, fonte } => write!(f, "falha ao {acao}: {fonte}"),
+            Self::FormatoInvalido(e) => write!(f, "projeto.toml em formato inválido: {e}"),
+            Self::Serializacao(e) => write!(f, "falha ao gerar o projeto.toml: {e}"),
+            Self::CaminhoNaoUtf8 => f.write_str("a pasta de trabalho não é texto UTF-8 válido"),
+        }
+    }
+}
+
+impl std::error::Error for ErroDeConfiguracao {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { fonte, .. } => Some(fonte),
+            Self::FormatoInvalido(e) => Some(e),
+            Self::Serializacao(e) => Some(e),
+            Self::CaminhoNaoUtf8 => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum ModoDeAutenticacaoToml {
+    LoginOficial,
+    EnderecoEChave,
+}
+
+impl From<ModoDeAutenticacao> for ModoDeAutenticacaoToml {
+    fn from(m: ModoDeAutenticacao) -> Self {
+        match m {
+            ModoDeAutenticacao::LoginOficial => Self::LoginOficial,
+            ModoDeAutenticacao::EnderecoEChave => Self::EnderecoEChave,
+        }
+    }
+}
+
+impl From<ModoDeAutenticacaoToml> for ModoDeAutenticacao {
+    fn from(m: ModoDeAutenticacaoToml) -> Self {
+        match m {
+            ModoDeAutenticacaoToml::LoginOficial => Self::LoginOficial,
+            ModoDeAutenticacaoToml::EnderecoEChave => Self::EnderecoEChave,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum AvisoObrigatorioToml {
+    AcessoAoKeychain,
+    ProvedorDoEnderecoEChave,
+    LocalhostAmplo,
+}
+
+impl From<AvisoObrigatorio> for AvisoObrigatorioToml {
+    fn from(a: AvisoObrigatorio) -> Self {
+        match a {
+            AvisoObrigatorio::AcessoAoKeychain => Self::AcessoAoKeychain,
+            AvisoObrigatorio::ProvedorDoEnderecoEChave => Self::ProvedorDoEnderecoEChave,
+            AvisoObrigatorio::LocalhostAmplo => Self::LocalhostAmplo,
+        }
+    }
+}
+
+impl From<AvisoObrigatorioToml> for AvisoObrigatorio {
+    fn from(a: AvisoObrigatorioToml) -> Self {
+        match a {
+            AvisoObrigatorioToml::AcessoAoKeychain => Self::AcessoAoKeychain,
+            AvisoObrigatorioToml::ProvedorDoEnderecoEChave => Self::ProvedorDoEnderecoEChave,
+            AvisoObrigatorioToml::LocalhostAmplo => Self::LocalhostAmplo,
+        }
+    }
+}
+
+/// Forma do arquivo em disco. `deny_unknown_fields`: campo desconhecido é
+/// erro de leitura, não silêncio.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct ProjetoToml {
+    nome: String,
+    id: String,
+    pasta_de_trabalho: String,
+    harness: String,
+    modo_de_autenticacao: ModoDeAutenticacaoToml,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    endereco: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    referencia_da_chave_no_cofre: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limite_diario_turnos: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    avisos_confirmados: Vec<AvisoObrigatorioToml>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    padroes_de_segredo_extras: Vec<String>,
+}
+
+fn para_toml(dados: &DadosDoCadastro) -> Result<ProjetoToml, ErroDeConfiguracao> {
+    let pasta_de_trabalho = dados
+        .pasta_de_trabalho
+        .to_str()
+        .ok_or(ErroDeConfiguracao::CaminhoNaoUtf8)?
+        .to_string();
+    Ok(ProjetoToml {
+        nome: dados.nome.clone(),
+        id: dados.id.como_str().to_string(),
+        pasta_de_trabalho,
+        harness: dados.harness.como_str().to_string(),
+        modo_de_autenticacao: dados.modo_de_autenticacao.into(),
+        endereco: dados.endereco.clone(),
+        referencia_da_chave_no_cofre: dados.referencia_da_chave_no_cofre.clone(),
+        limite_diario_turnos: dados.limite_diario,
+        avisos_confirmados: dados
+            .avisos_confirmados
+            .iter()
+            .copied()
+            .map(AvisoObrigatorioToml::from)
+            .collect(),
+        padroes_de_segredo_extras: dados.padroes_extras_de_segredo.clone(),
+    })
+}
+
+fn de_toml(t: ProjetoToml) -> DadosDoCadastro {
+    DadosDoCadastro {
+        nome: t.nome,
+        id: IdDeProjeto::novo(t.id),
+        pasta_de_trabalho: t.pasta_de_trabalho.into(),
+        harness: IdDeHarness::novo(t.harness),
+        modo_de_autenticacao: t.modo_de_autenticacao.into(),
+        endereco: t.endereco,
+        referencia_da_chave_no_cofre: t.referencia_da_chave_no_cofre,
+        limite_diario: t.limite_diario_turnos,
+        avisos_confirmados: t
+            .avisos_confirmados
+            .into_iter()
+            .map(AvisoObrigatorio::from)
+            .collect(),
+        padroes_extras_de_segredo: t.padroes_de_segredo_extras,
+    }
+}
+
+/// Escreve o `projeto.toml` no caminho dado (normalmente
+/// `<layout.raiz>/projeto.toml`, ver [`crate::projeto::layout`]).
+/// Substitui o conteúdo inteiro: campo omitido no `DadosDoCadastro` some
+/// do arquivo, nunca fica como resíduo de uma versão anterior.
+pub fn escrever(caminho: &Path, dados: &DadosDoCadastro) -> Result<(), ErroDeConfiguracao> {
+    let dto = para_toml(dados)?;
+    let texto = toml::to_string_pretty(&dto).map_err(ErroDeConfiguracao::Serializacao)?;
+    fs::write(caminho, texto).map_err(|fonte| ErroDeConfiguracao::Io {
+        acao: "escrever o projeto.toml",
+        fonte,
+    })
+}
+
+/// Lê e converte o `projeto.toml`. Campo desconhecido no arquivo é erro
+/// (`FormatoInvalido`), nunca ignorado.
+pub fn ler(caminho: &Path) -> Result<DadosDoCadastro, ErroDeConfiguracao> {
+    let texto = fs::read_to_string(caminho).map_err(|fonte| ErroDeConfiguracao::Io {
+        acao: "ler o projeto.toml",
+        fonte,
+    })?;
+    let dto: ProjetoToml = toml::from_str(&texto).map_err(ErroDeConfiguracao::FormatoInvalido)?;
+    Ok(de_toml(dto))
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn arquivo_temporario(nome: &str) -> PathBuf {
+        let base = std::env::temp_dir();
+        base.join(format!(
+            "squad-adapters-projeto-toml-{nome}-{}-{}.toml",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ))
+    }
+
+    fn dados_minimos() -> DadosDoCadastro {
+        DadosDoCadastro {
+            nome: "projeto de teste".to_string(),
+            id: IdDeProjeto::novo("p1"),
+            pasta_de_trabalho: PathBuf::from("/trabalho/projeto-de-teste"),
+            harness: IdDeHarness::novo("claude-code"),
+            modo_de_autenticacao: ModoDeAutenticacao::LoginOficial,
+            endereco: None,
+            referencia_da_chave_no_cofre: None,
+            limite_diario: None,
+            avisos_confirmados: vec![AvisoObrigatorio::AcessoAoKeychain],
+            padroes_extras_de_segredo: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn escrever_e_ler_sao_inversos_no_caso_minimo() {
+        let caminho = arquivo_temporario("minimo");
+        let dados = dados_minimos();
+        escrever(&caminho, &dados).expect("escrever");
+        let lido = ler(&caminho).expect("ler");
+        assert_eq!(lido, dados);
+        let _ = fs::remove_file(&caminho);
+    }
+
+    #[test]
+    fn escrever_e_ler_sao_inversos_com_endereco_e_chave() {
+        let caminho = arquivo_temporario("endereco");
+        let dados = DadosDoCadastro {
+            nome: "projeto remoto".to_string(),
+            id: IdDeProjeto::novo("p2"),
+            pasta_de_trabalho: PathBuf::from("/trabalho/outro"),
+            harness: IdDeHarness::novo("opencode"),
+            modo_de_autenticacao: ModoDeAutenticacao::EnderecoEChave,
+            endereco: Some("https://exemplo.invalido".to_string()),
+            referencia_da_chave_no_cofre: Some("referencia-no-cofre-1".to_string()),
+            limite_diario: Some(42),
+            avisos_confirmados: vec![
+                AvisoObrigatorio::ProvedorDoEnderecoEChave,
+                AvisoObrigatorio::LocalhostAmplo,
+            ],
+            padroes_extras_de_segredo: vec!["segredo-customizado.json".to_string()],
+        };
+        escrever(&caminho, &dados).expect("escrever");
+        let lido = ler(&caminho).expect("ler");
+        assert_eq!(lido, dados);
+        let _ = fs::remove_file(&caminho);
+    }
+
+    // A chave em si NUNCA entra no arquivo: só a referência.
+    #[test]
+    fn chave_nunca_aparece_no_arquivo_so_a_referencia() {
+        let caminho = arquivo_temporario("sem-chave");
+        let mut dados = dados_minimos();
+        dados.modo_de_autenticacao = ModoDeAutenticacao::EnderecoEChave;
+        dados.endereco = Some("https://exemplo.invalido".to_string());
+        dados.referencia_da_chave_no_cofre = Some("referencia-no-cofre-sentinela".to_string());
+        dados.limite_diario = Some(10);
+        escrever(&caminho, &dados).expect("escrever");
+        let texto = fs::read_to_string(&caminho).expect("ler texto cru");
+        assert!(texto.contains("referencia-no-cofre-sentinela"));
+        // Nenhum campo de "chave" ou "segredo" (literal) aparece no arquivo.
+        assert!(!texto.to_lowercase().contains("chave ="));
+        let _ = fs::remove_file(&caminho);
+    }
+
+    #[test]
+    fn campo_desconhecido_no_arquivo_e_erro_nao_e_ignorado() {
+        let caminho = arquivo_temporario("campo-desconhecido");
+        let texto = r#"
+nome = "x"
+id = "p1"
+pasta_de_trabalho = "/trabalho/x"
+harness = "claude-code"
+modo_de_autenticacao = "login_oficial"
+campo_que_nao_existe = "valor"
+"#;
+        fs::write(&caminho, texto).expect("escrever texto cru");
+        assert!(matches!(
+            ler(&caminho),
+            Err(ErroDeConfiguracao::FormatoInvalido(_))
+        ));
+        let _ = fs::remove_file(&caminho);
+    }
+
+    #[test]
+    fn arquivo_ausente_e_erro_de_io() {
+        let caminho = arquivo_temporario("ausente");
+        assert!(matches!(ler(&caminho), Err(ErroDeConfiguracao::Io { .. })));
+    }
+
+    #[test]
+    fn omitir_campo_opcional_remove_residuo_de_versao_anterior() {
+        let caminho = arquivo_temporario("sem-residuo");
+        let mut com_endereco = dados_minimos();
+        com_endereco.modo_de_autenticacao = ModoDeAutenticacao::EnderecoEChave;
+        com_endereco.endereco = Some("https://exemplo.invalido".to_string());
+        com_endereco.referencia_da_chave_no_cofre = Some("ref".to_string());
+        com_endereco.limite_diario = Some(5);
+        escrever(&caminho, &com_endereco).expect("escrever com endereço");
+
+        // Agora o dev troca para login oficial, sem endereço nem chave.
+        let sem_endereco = dados_minimos();
+        escrever(&caminho, &sem_endereco).expect("escrever sem endereço");
+        let lido = ler(&caminho).expect("ler");
+        assert_eq!(lido.endereco, None);
+        assert_eq!(lido.referencia_da_chave_no_cofre, None);
+        assert_eq!(lido, sem_endereco);
+        let _ = fs::remove_file(&caminho);
+    }
+}

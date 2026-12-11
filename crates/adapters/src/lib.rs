@@ -5,10 +5,13 @@
 //!
 //! - [`isolamento`]: Seatbelt do macOS (SD-03): gerador do perfil SBPL,
 //!   execução com validação de carga e modo de medição.
+//! - [`catalogo`]: implementação da porta `CatalogoDeHarness` (SD-02) com
+//!   os três harnesses admitidos nesta fatia, como dado (CA38, CA39).
+//! - [`projeto`]: cadastro do projeto sob demanda (SD-02): canonização da
+//!   pasta, posição em relação a um repositório `git`, varredura de
+//!   hardlink de segredo, layout de diretórios por projeto e por harness,
+//!   e `projeto.toml`.
 
+pub mod catalogo;
 pub mod isolamento;
-
-// Declara o vínculo de dependência com `squad_core` sem reexportá-lo como
-// API pública deste crate. Existe só para que a dependência não seja
-// relatada como não utilizada antes do primeiro adaptador real existir.
-use squad_core as _;
+pub mod projeto;

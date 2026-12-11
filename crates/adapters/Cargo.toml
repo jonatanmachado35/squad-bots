@@ -11,7 +11,9 @@ name = "squad_adapters"
 path = "src/lib.rs"
 
 [dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
 squad_core = { path = "../core" }
+toml = "1.2.3"
 
 # Herda `[workspace.lints.clippy]` da raiz (`unwrap_used`, `expect_used` e
 # `panic` negados). Sem esta seção, aquela do workspace não tem efeito
