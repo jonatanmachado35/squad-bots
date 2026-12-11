@@ -1,11 +1,20 @@
-//! Tipos mínimos de projeto que a sessão sob demanda precisa.
+//! Tipos mínimos de projeto que a sessão sob demanda precisa, mais o
+//! cadastro completo e a validação da pasta (SD-02).
 //!
-//! O cadastro completo (`projeto::sob_demanda`) e a validação da pasta
-//! (`projeto::pasta`) são da SD-02 e entram como submódulos deste. Aqui ficam
-//! só o identificador do projeto e o modo de autenticação, de que o
-//! controlador da sessão e a regra de consumo dependem.
+//! - [`sob_demanda`]: campos do cadastro (spec seção 1) e validação (CA38,
+//!   CA39, CA41, CA34, CA64 delegado);
+//! - [`pasta`]: regras de recusa da pasta de trabalho sobre caminhos já
+//!   canonizados pelo adaptador (CA37), mais o aviso de hardlink de
+//!   segredo (TSR seção 12.1, decisão 1).
+//!
+//! Aqui no módulo raiz ficam só o identificador do projeto e o modo de
+//! autenticação, de que o controlador da sessão e a regra de consumo (que
+//! já existiam antes da SD-02) dependem.
 
 use std::fmt;
+
+pub mod pasta;
+pub mod sob_demanda;
 
 /// Identificador de um projeto. Texto opaco para o núcleo.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
