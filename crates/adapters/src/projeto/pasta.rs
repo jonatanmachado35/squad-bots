@@ -65,21 +65,53 @@ pub fn canonizar(candidata: &Path) -> Result<PathBuf, ErroDeResolucao> {
     Ok(canonico)
 }
 
+/// Monta o comando `git` de leitura com o ambiente que o TSR 7.5 e 7.7
+/// exigem (BUG-03): ambiente limpo (sem `HOME`, inclusive — este módulo
+/// nunca passa `HOME`, então o `git` não encontra `~/.gitconfig` por
+/// busca padrão), configuração de sistema desligada
+/// (`GIT_CONFIG_NOSYSTEM=1`), **configuração global apontando para um
+/// arquivo vazio que o próprio app garante** (`GIT_CONFIG_GLOBAL`, em vez
+/// de depender só da ausência de `HOME`) e sem pedir senha interativa
+/// (`GIT_TERMINAL_PROMPT=0`). Com `GIT_CONFIG_GLOBAL` explícito, a
+/// garantia deixa de ser acidental: mesmo que `HOME` acabasse presente
+/// por algum outro caminho (por exemplo, descoberta via `getpwuid` sem
+/// `HOME` no ambiente, que o `git` faz em alguns sistemas), uma
+/// `safe.directory` ou `core.hooksPath` sintéticos num `~/.gitconfig` não
+/// seriam lidos.
+fn comando_git_de_leitura(args: &[&str], cwd: &Path, config_global_vazio: &Path) -> Command {
+    let mut comando = Command::new(GIT);
+    comando
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", config_global_vazio)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    comando
+}
+
 /// Descobre a posição da pasta canônica em relação a um repositório `git`
 /// (TSR 12.1, decisão 2): fora de qualquer repositório, raiz dele (ou de
 /// um worktree), ou subpasta de um repositório maior.
 ///
-/// Roda `git rev-parse --show-toplevel` com ambiente limpo (leitura
-/// apenas, CA42). Quando a pasta não está num repositório, o `git` sai com
-/// código diferente de zero: tratado como [`PosicaoNoRepositorio::ForaDeRepositorio`],
-/// nunca como erro (a ausência de repositório é um caso válido e comum).
-pub fn posicao_no_repositorio(pasta_canonica: &Path) -> PosicaoNoRepositorio {
-    let saida = Command::new(GIT)
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(pasta_canonica)
-        .env_clear()
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output();
+/// Roda `git rev-parse --show-toplevel` com o ambiente de leitura do
+/// TSR 7.5/7.7 (BUG-03; ver [`comando_git_de_leitura`]). `config_global_vazio`
+/// é o caminho de um arquivo vazio que o chamador garante que existe (por
+/// exemplo o `gitconfig-vazio` do layout do projeto, ver
+/// `crate::projeto::layout`). Quando a pasta não está num repositório, o
+/// `git` sai com código diferente de zero: tratado como
+/// [`PosicaoNoRepositorio::ForaDeRepositorio`], nunca como erro (a
+/// ausência de repositório é um caso válido e comum).
+pub fn posicao_no_repositorio(
+    pasta_canonica: &Path,
+    config_global_vazio: &Path,
+) -> PosicaoNoRepositorio {
+    let saida = comando_git_de_leitura(
+        &["rev-parse", "--show-toplevel"],
+        pasta_canonica,
+        config_global_vazio,
+    )
+    .output();
     let Ok(saida) = saida else {
         // `git` ausente ou não executável: trata como fora de repositório.
         // A sessão não abrirá por outra conferência (harness/binário) se
@@ -206,6 +238,15 @@ mod testes {
         caminho
     }
 
+    /// Cria o `gitconfig-vazio` que o chamador (SD-05 em diante) garante
+    /// existir antes de chamar `posicao_no_repositorio` (BUG-03). Aqui é
+    /// só um arquivo vazio dentro da própria pasta temporária do teste.
+    fn git_config_vazio(base: &Path) -> PathBuf {
+        let caminho = base.join("gitconfig-vazio-do-teste");
+        fs::write(&caminho, "").expect("criar o gitconfig vazio de teste");
+        caminho
+    }
+
     #[test]
     fn canonizar_resolve_link_simbolico() {
         let base = pasta_temporaria("canoniza");
@@ -247,8 +288,9 @@ mod testes {
     #[test]
     fn pasta_fora_de_qualquer_repositorio() {
         let base = pasta_temporaria("fora-git");
+        let config_vazio = git_config_vazio(&base);
         assert_eq!(
-            posicao_no_repositorio(&base),
+            posicao_no_repositorio(&base, &config_vazio),
             PosicaoNoRepositorio::ForaDeRepositorio
         );
         let _ = fs::remove_dir_all(&base);
@@ -257,10 +299,11 @@ mod testes {
     #[test]
     fn pasta_raiz_de_repositorio_git() {
         let base = pasta_temporaria("raiz-git");
-        git(&base, &["init", "-q", "-b", "principal"]);
+        let config_vazio = git_config_vazio(&base);
+        git(&base, &config_vazio, &["init", "-q", "-b", "principal"]);
         let canonico = canonizar(&base).expect("canonizar");
         assert_eq!(
-            posicao_no_repositorio(&canonico),
+            posicao_no_repositorio(&canonico, &config_vazio),
             PosicaoNoRepositorio::Raiz
         );
         let _ = fs::remove_dir_all(&base);
@@ -269,19 +312,155 @@ mod testes {
     #[test]
     fn pasta_subpasta_de_repositorio_git() {
         let base = pasta_temporaria("subpasta-git");
-        git(&base, &["init", "-q", "-b", "principal"]);
+        let config_vazio = git_config_vazio(&base);
+        git(&base, &config_vazio, &["init", "-q", "-b", "principal"]);
         let sub = base.join("sub/dentro");
         fs::create_dir_all(&sub).expect("criar subpasta");
         let canonico = canonizar(&sub).expect("canonizar");
         assert_eq!(
-            posicao_no_repositorio(&canonico),
+            posicao_no_repositorio(&canonico, &config_vazio),
             PosicaoNoRepositorio::Subpasta
         );
         let _ = fs::remove_dir_all(&base);
     }
 
+    // BUG-02: pasta que é a RAIZ de um worktree (`.git` é arquivo apontando
+    // para o repositório principal) é aceita como `Raiz`; uma subpasta do
+    // worktree continua recusada como `Subpasta`.
     #[test]
-    fn hardlink_de_segredo_e_detectado_mas_simbolico_e_arquivo_normal_nao() {
+    fn pasta_raiz_de_worktree_e_aceita_e_subpasta_dele_e_recusada() {
+        let base = pasta_temporaria("worktree");
+        let config_vazio = git_config_vazio(&base);
+        let principal = base.join("principal");
+        git(
+            &principal,
+            &config_vazio,
+            &["init", "-q", "-b", "principal"],
+        );
+        // Precisa de um commit para `git worktree add` aceitar a branch.
+        fs::write(principal.join("a.txt"), "a\n").expect("escrever a.txt");
+        git(&principal, &config_vazio, &["add", "a.txt"]);
+        git(
+            &principal,
+            &config_vazio,
+            &[
+                "-c",
+                "user.name=Teste",
+                "-c",
+                "user.email=teste@exemplo.invalido",
+                "commit",
+                "-q",
+                "-m",
+                "inicial",
+            ],
+        );
+
+        let worktree = base.join("worktree-um");
+        git(
+            &principal,
+            &config_vazio,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "branch-do-worktree",
+                worktree.to_str().expect("caminho UTF-8"),
+            ],
+        );
+        // `.git` do worktree é um ARQUIVO (gitdir: <...>), não uma pasta.
+        let git_do_worktree = worktree.join(".git");
+        assert!(
+            fs::symlink_metadata(&git_do_worktree)
+                .expect("metadados do .git do worktree")
+                .is_file(),
+            "o .git do worktree devia ser um arquivo, não uma pasta"
+        );
+
+        let canonico_worktree = canonizar(&worktree).expect("canonizar o worktree");
+        assert_eq!(
+            posicao_no_repositorio(&canonico_worktree, &config_vazio),
+            PosicaoNoRepositorio::Raiz,
+            "a raiz do worktree devia ser aceita como Raiz"
+        );
+
+        let sub_do_worktree = worktree.join("sub");
+        fs::create_dir_all(&sub_do_worktree).expect("criar subpasta do worktree");
+        let canonico_sub = canonizar(&sub_do_worktree).expect("canonizar a subpasta");
+        assert_eq!(
+            posicao_no_repositorio(&canonico_sub, &config_vazio),
+            PosicaoNoRepositorio::Subpasta,
+            "uma subpasta do worktree devia ser recusada como Subpasta"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    // BUG-03: uma configuração GLOBAL sintética no HOME não é lida,
+    // porque `GIT_CONFIG_GLOBAL` aponta para o arquivo vazio garantido
+    // pelo app, mesmo quando `HOME` está presente no ambiente (o que este
+    // módulo nunca faz de propósito, mas a garantia precisa valer mesmo
+    // assim: ver a documentação de `comando_git_de_leitura`).
+    //
+    // A configuração sintética usa `core.bare = true`: se fosse lida, o
+    // `git rev-parse --show-toplevel` falharia com "this operation must
+    // be run in a work tree", porque um repositório "bare" não tem árvore
+    // de trabalho. Isso torna o teste um sinal claro: sucesso só é
+    // possível se a configuração global sintética foi ignorada.
+    #[test]
+    fn configuracao_global_sintetica_nao_e_lida() {
+        let base = pasta_temporaria("sem-global");
+        let config_vazio = git_config_vazio(&base);
+        git(&base, &config_vazio, &["init", "-q", "-b", "principal"]);
+
+        let home_sintetico = base.join("home-sintetico");
+        fs::create_dir_all(&home_sintetico).expect("criar HOME sintético");
+        fs::write(home_sintetico.join(".gitconfig"), "[core]\n\tbare = true\n")
+            .expect("escrever .gitconfig sintético");
+
+        // `comando_git_de_leitura` nunca define HOME; aqui simulamos o
+        // caso em que o ambiente de quem chama ainda tivesse HOME
+        // definido por engano, provando que o GIT_CONFIG_GLOBAL vazio
+        // vence mesmo assim.
+        let mut comando =
+            comando_git_de_leitura(&["rev-parse", "--show-toplevel"], &base, &config_vazio);
+        comando.env("HOME", &home_sintetico);
+        let saida = comando.output().expect("rodar o git");
+        assert!(
+            saida.status.success(),
+            "o git devia funcionar normalmente, sem a configuração global \
+             sintética (core.bare=true) interferir: {}",
+            String::from_utf8_lossy(&saida.stderr)
+        );
+        let topo = String::from_utf8_lossy(&saida.stdout).trim().to_string();
+        let topo_canonico = fs::canonicalize(&topo).expect("canonicalizar o topo");
+        let base_canonica = fs::canonicalize(&base).expect("canonicalizar a base");
+        assert_eq!(
+            topo_canonico, base_canonica,
+            "o git devia reportar o topo normal, não ser afetado pelo HOME sintético"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    // BUG-04: o assert fixa o comportamento real e documenta por quê.
+    //
+    // `varrer_hardlinks_de_segredo` casa o PADRÃO contra o nome de cada
+    // arquivo encontrado e checa `nlink > 1` NESSE arquivo — ela não
+    // percorre os demais nomes que apontam para o mesmo inode (isso
+    // exigiria indexar por número de inode, o que a função não faz). O
+    // sinal que ela dá é "este arquivo, que casa um padrão de segredo,
+    // tem outro link em algum lugar" (TSR 12.1, decisão 1: aviso, não
+    // localização do outro nome). Por isso, com um hardlink
+    // `.env` -> `copia-com-outro-nome.txt`:
+    // - `env_original` (`.env`) ESTÁ em `achados`: o nome casa `.env*` e
+    //   `nlink()` é 2 (as duas entradas do diretório apontam para o
+    //   mesmo inode).
+    // - `env_hardlink` (`copia-com-outro-nome.txt`) NÃO está em
+    //   `achados`: o nome dela não casa nenhum padrão de segredo, então a
+    //   varredura nunca a avalia por `nlink`, mesmo sendo o mesmo inode.
+    #[test]
+    fn hardlink_de_segredo_e_detectado_pelo_nome_que_casa_o_padrao() {
         let base = pasta_temporaria("hardlink");
         let env_original = base.join(".env");
         fs::write(&env_original, "SEGREDO=1\n").expect("escrever .env");
@@ -298,15 +477,18 @@ mod testes {
         std::os::unix::fs::symlink(&env_original, &env_simbolico).expect("link simbólico");
 
         let achados = varrer_hardlinks_de_segredo(&base, &[]);
-        assert!(
-            achados.contains(&env_original) || achados.contains(&env_hardlink),
-            "{achados:?}"
+        assert_eq!(
+            achados,
+            vec![env_original.clone()],
+            "só o arquivo cujo NOME casa um padrão de segredo e tem nlink > 1 \
+             devia aparecer; o outro nome do mesmo inode, o .env sem \
+             hardlink e o link simbólico não"
         );
         assert!(
-            !achados.iter().any(|a| a == &env_normal.join(".env.local")),
-            "{achados:?}"
+            !achados.contains(&env_hardlink),
+            "o outro nome do mesmo inode não casa padrão de segredo, \
+             então não é avaliado por nlink: {achados:?}"
         );
-        assert!(!achados.iter().any(|a| a == &env_simbolico), "{achados:?}");
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -321,10 +503,14 @@ mod testes {
 
         let padroes_extras = vec!["segredo-customizado.json".to_string()];
         let achados = varrer_hardlinks_de_segredo(&base, &padroes_extras);
-        assert!(
-            achados.contains(&original) || achados.contains(&outro_nome),
-            "{achados:?}"
+        // Só `original` casa o padrão extra; `outro_nome` tem outro nome
+        // e não é avaliado por nlink (mesmo raciocínio do teste acima).
+        assert_eq!(
+            achados,
+            vec![original.clone()],
+            "só o arquivo cujo nome casa o padrão extra devia aparecer"
         );
+        assert!(!achados.contains(&outro_nome), "{achados:?}");
 
         // Sem o padrão extra, o arquivo não casa nenhum padrão base.
         let sem_extra = varrer_hardlinks_de_segredo(&base, &[]);
@@ -351,13 +537,14 @@ mod testes {
         ));
     }
 
-    fn git(pasta: &Path, args: &[&str]) {
+    /// Roda um `git` de ESCRITA (init, add, commit, worktree) para montar
+    /// o cenário do teste. Usa o mesmo ambiente de leitura
+    /// (`GIT_CONFIG_GLOBAL` no arquivo vazio, sem `HOME`): escrever
+    /// também não deve depender de configuração pessoal de quem roda o
+    /// teste.
+    fn git(pasta: &Path, config_global_vazio: &Path, args: &[&str]) {
         fs::create_dir_all(pasta).expect("criar pasta para o git");
-        let saida = Command::new(GIT)
-            .args(args)
-            .current_dir(pasta)
-            .env_clear()
-            .env("GIT_CONFIG_NOSYSTEM", "1")
+        let saida = comando_git_de_leitura(args, pasta, config_global_vazio)
             .output()
             .expect("rodar o git");
         assert!(
