@@ -5,7 +5,10 @@
 //!   posição em relação a um repositório `git` (TSR 12.1, decisão 2) e
 //!   varredura de hardlink de segredo (TSR 12.1, decisão 1). Tudo aqui faz
 //!   I/O; as regras de recusa em si moram em
-//!   `squad_core::projeto::pasta`, que recebe só caminhos já canônicos.
+//!   `squad_core::projeto::pasta`, que recebe só caminhos já canônicos. O
+//!   módulo inteiro compila nos três sistemas (B1, CA22/CA23); só a
+//!   varredura de hardlink depende de `nlink` e é isolada por
+//!   `#[cfg(unix)]` dentro do próprio módulo, ver a doc dele.
 //! - [`layout`]: construção pura dos caminhos do layout por projeto e por
 //!   harness (`<dados>/projetos/<id>/harness/<id-do-perfil>/{home,tmp}`,
 //!   TSR 7.9). Sem I/O: quem cria os diretórios é quem chama.

@@ -7,10 +7,28 @@
 //! simbólico, CA37), chama `git rev-parse --show-toplevel` para descobrir a
 //! posição no repositório (TSR 12.1, decisão 2) e varre a pasta por
 //! arquivos de segredo com `nlink > 1` (TSR 12.1, decisão 1).
+//!
+//! **Portabilidade (B1, CA22/CA23): o módulo inteiro compila nos três
+//! sistemas.** Só a parte que depende de `nlink` (exclusivo do Unix, via
+//! `std::os::unix::fs::MetadataExt`) é isolada por `#[cfg(unix)]`, no
+//! mesmo espírito de `isolamento::seatbelt::mod` (que isola `execucao`
+//! inteira por depender do `sandbox-exec` do macOS):
+//!
+//! - [`canonizar`] e [`posicao_no_repositorio`] são portáveis (chamam só
+//!   `std::fs` e o binário `git`, que existe nos três sistemas). Nenhum
+//!   dos dois é gateado.
+//! - [`varrer_hardlinks_de_segredo`] **tem duas implementações**: no
+//!   Unix, a varredura real por `nlink`; fora do Unix, devolve
+//!   [`ErroDeVarredura::NaoSuportadoNesteSistema`] — nunca uma lista
+//!   vazia, que pareceria "nenhum hardlink encontrado" quando a verdade é
+//!   "este sistema não foi examinado". `casa_algum_padrao_de_segredo` e
+//!   `casa_glob` (o casamento de padrão em si) continuam portáveis e sem
+//!   `cfg`, porque não dependem de `nlink`.
 
 use std::fmt;
 use std::fs;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -56,6 +74,12 @@ impl std::error::Error for ErroDeResolucao {
 /// Resolve o caminho real da pasta candidata (CA37: "guardada pelo
 /// caminho real resolvido, sem link simbólico"). Falha se a pasta não
 /// existir ou não for um diretório.
+///
+/// **Portátil** (B1): só `std::fs`, sem `cfg`. No Windows,
+/// `fs::canonicalize` devolve o caminho com o prefixo de namespace
+/// estendido `\\?\` (verificado na documentação da stdlib; esta fatia é
+/// só macOS, CA63, então o prefixo não é tratado agora — fica para quem
+/// portar o adaptador de pasta para Windows).
 pub fn canonizar(candidata: &Path) -> Result<PathBuf, ErroDeResolucao> {
     let canonico =
         fs::canonicalize(candidata).map_err(|fonte| ErroDeResolucao::NaoEncontrada { fonte })?;
@@ -168,6 +192,31 @@ fn casa_glob_rec(nome: &[char], padrao: &[char]) -> bool {
     }
 }
 
+/// Falha ao varrer a pasta por hardlink de segredo (B1, CA22/CA23). Cada
+/// variante nomeia o motivo (CA1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErroDeVarredura {
+    /// Fora do Unix, a varredura por `nlink` não está implementada. Nunca
+    /// devolve lista vazia nesse caso: lista vazia significaria "nenhum
+    /// hardlink encontrado", quando a verdade é "este sistema não foi
+    /// examinado" — a distinção importa porque a decisão 1 do TSR 12.1 é
+    /// um aviso de segurança, e um aviso ausente por omissão silenciosa
+    /// seria pior do que a ausência do recurso.
+    NaoSuportadoNesteSistema,
+}
+
+impl fmt::Display for ErroDeVarredura {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NaoSuportadoNesteSistema => f.write_str(
+                "a varredura de hardlink de segredo (nlink) só está implementada no Unix",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ErroDeVarredura {}
+
 /// Varre a pasta (recursivamente, sem seguir link simbólico) por arquivos
 /// cujo nome casa um padrão de segredo e cuja contagem de hardlinks
 /// (`nlink`) é maior que 1 (TSR 12.1, decisão 1): um hardlink criado fora
@@ -177,16 +226,34 @@ fn casa_glob_rec(nome: &[char], padrao: &[char]) -> bool {
 ///
 /// `padroes_extras` são os padrões que o projeto acrescenta à base do
 /// gerador do perfil (nunca removem a base).
+///
+/// **Só Unix** (B1): `nlink` não existe fora dele. Chamar esta função em
+/// outro sistema devolve [`ErroDeVarredura::NaoSuportadoNesteSistema`],
+/// nunca uma lista vazia (esta fatia é só macOS, CA63, mas o crate
+/// continua compilando em Windows e Linux).
+#[cfg(unix)]
 pub fn varrer_hardlinks_de_segredo(
     pasta_canonica: &Path,
     padroes_extras: &[String],
-) -> Vec<PathBuf> {
+) -> Result<Vec<PathBuf>, ErroDeVarredura> {
     let mut achados = Vec::new();
     varrer_recursivo(pasta_canonica, padroes_extras, &mut achados);
     achados.sort();
-    achados
+    Ok(achados)
 }
 
+/// Ver a documentação da versão Unix: fora dele, a varredura por `nlink`
+/// não está implementada, e isso é reportado como erro, não como lista
+/// vazia.
+#[cfg(not(unix))]
+pub fn varrer_hardlinks_de_segredo(
+    _pasta_canonica: &Path,
+    _padroes_extras: &[String],
+) -> Result<Vec<PathBuf>, ErroDeVarredura> {
+    Err(ErroDeVarredura::NaoSuportadoNesteSistema)
+}
+
+#[cfg(unix)]
 fn varrer_recursivo(dir: &Path, padroes_extras: &[String], achados: &mut Vec<PathBuf>) {
     let Ok(entradas) = fs::read_dir(dir) else {
         return;
@@ -247,6 +314,11 @@ mod testes {
         caminho
     }
 
+    // Link simbólico é um conceito de Unix (Windows usa junction point ou
+    // exige privilégio para symlink); o teste em si não é da parte
+    // gateada por `cfg(unix)` desta correção (B1 cuida só do `nlink`),
+    // mas a chamada a `std::os::unix::fs::symlink` só compila em Unix.
+    #[cfg(unix)]
     #[test]
     fn canonizar_resolve_link_simbolico() {
         let base = pasta_temporaria("canoniza");
@@ -472,6 +544,7 @@ mod testes {
     // - `env_hardlink` (`copia-com-outro-nome.txt`) NÃO está em
     //   `achados`: o nome dela não casa nenhum padrão de segredo, então a
     //   varredura nunca a avalia por `nlink`, mesmo sendo o mesmo inode.
+    #[cfg(unix)]
     #[test]
     fn hardlink_de_segredo_e_detectado_pelo_nome_que_casa_o_padrao() {
         let base = pasta_temporaria("hardlink");
@@ -489,7 +562,7 @@ mod testes {
         let env_simbolico = base.join(".env.link");
         std::os::unix::fs::symlink(&env_original, &env_simbolico).expect("link simbólico");
 
-        let achados = varrer_hardlinks_de_segredo(&base, &[]);
+        let achados = varrer_hardlinks_de_segredo(&base, &[]).expect("varredura em Unix");
         assert_eq!(
             achados,
             vec![env_original.clone()],
@@ -506,6 +579,7 @@ mod testes {
         let _ = fs::remove_dir_all(&base);
     }
 
+    #[cfg(unix)]
     #[test]
     fn padrao_extra_do_projeto_tambem_e_varrido() {
         let base = pasta_temporaria("hardlink-extra");
@@ -515,7 +589,8 @@ mod testes {
         fs::hard_link(&original, &outro_nome).expect("criar hardlink");
 
         let padroes_extras = vec!["segredo-customizado.json".to_string()];
-        let achados = varrer_hardlinks_de_segredo(&base, &padroes_extras);
+        let achados =
+            varrer_hardlinks_de_segredo(&base, &padroes_extras).expect("varredura em Unix");
         // Só `original` casa o padrão extra; `outro_nome` tem outro nome
         // e não é avaliado por nlink (mesmo raciocínio do teste acima).
         assert_eq!(
@@ -526,9 +601,23 @@ mod testes {
         assert!(!achados.contains(&outro_nome), "{achados:?}");
 
         // Sem o padrão extra, o arquivo não casa nenhum padrão base.
-        let sem_extra = varrer_hardlinks_de_segredo(&base, &[]);
+        let sem_extra = varrer_hardlinks_de_segredo(&base, &[]).expect("varredura em Unix");
         assert!(sem_extra.is_empty(), "{sem_extra:?}");
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    // B1: fora do Unix, a varredura nunca devolve lista vazia por padrão —
+    // ela devolve erro tipado, para não parecer "nenhum hardlink
+    // encontrado" quando a verdade é "este sistema não foi examinado".
+    #[cfg(not(unix))]
+    #[test]
+    fn fora_do_unix_a_varredura_devolve_erro_tipado_nunca_lista_vazia() {
+        let base = pasta_temporaria("nao-unix");
+        assert_eq!(
+            varrer_hardlinks_de_segredo(&base, &[]),
+            Err(ErroDeVarredura::NaoSuportadoNesteSistema)
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
