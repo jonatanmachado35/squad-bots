@@ -1,10 +1,11 @@
 //! AM: modo de medição (TSR 7.4): coleta das negações do perfil no log do
-//! sistema, pelo método do spike ACP (`log show --predicate ...`), filtrada
-//! por um marcador único que o gerador põe na regra `(deny default ...)`.
+//! sistema, capturadas ao vivo por `log stream` (predicado amplo, depois
+//! do spike ACP) e atribuídas pelo marcador único que o gerador põe na
+//! regra `(deny default ...)` ou pelo pid do processo medido.
 //!
-//! Estes testes dependem de `/usr/bin/log show` funcionar sem privilégio
+//! Estes testes dependem de `/usr/bin/log` funcionar sem privilégio
 //! (funciona no macOS 26 com o usuário comum) e esperam até alguns
-//! segundos pelo log, que o kernel grava de forma assíncrona.
+//! segundos pelos relatórios, que o kernel envia de forma assíncrona.
 #![cfg(target_os = "macos")]
 // Arquivo de teste de integração: `expect` e `panic` são o jeito de um teste
 // falhar com mensagem, inclusive nas funções de apoio (o `clippy.toml` só
@@ -14,20 +15,35 @@
 mod comum;
 
 use std::fs;
+use std::sync::Mutex;
 
 use comum::{Cenario, SONDA, afirmar_negado, marcador_unico, sonda1, texto};
 use squad_adapters::isolamento::seatbelt::execucao::{ErroDeExecucao, PerfilEmDisco};
 use squad_adapters::isolamento::seatbelt::gerador::{RedeDoPerfil, gerar};
-use squad_adapters::isolamento::seatbelt::medicao::NegacaoMedida;
+use squad_adapters::isolamento::seatbelt::medicao::{NegacaoMedida, PoliticaDeMedicao};
 use squad_apoio_testes::sonda::Resultado;
 
 const REDE: RedeDoPerfil = RedeDoPerfil::SoProxy { porta: 18443 };
+
+/// Uma rajada de negações de cada vez dentro deste binário de teste.
+///
+/// Não é disfarce de flake: o modo de medição é uma ferramenta da
+/// conformidade, que mede um harness por vez na máquina do dono — medir em
+/// paralelo é situação que o produto nunca cria. E o custo é real: o
+/// relatório de violação do sandbox é um canal com perda, e uma rajada
+/// (a do `abrir_url` passa de mil relatórios) satura o caminho
+/// kernel→`logd` e derruba a emissão dos vizinhos (BUG-20261211). Todo
+/// teste deste arquivo que roda processo isolado pega a trava.
+static UMA_MEDICAO_POR_VEZ: Mutex<()> = Mutex::new(());
 
 fn medir(
     c: &Cenario,
     marcador: &str,
     tentativas: &[&[&str]],
 ) -> (Vec<Resultado>, Vec<NegacaoMedida>) {
+    let _trava = UMA_MEDICAO_POR_VEZ
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let mut entrada = c.entrada(REDE);
     entrada.marcador_de_medicao = Some(marcador.to_string());
     let gerado = gerar(&entrada).expect("gerar");
@@ -41,7 +57,13 @@ fn medir(
     }
     let mut comando = perfil.comando(SONDA, args);
     comando.env_clear().current_dir(&c.pasta);
-    let medida = perfil.executar_medindo(comando).expect("medir");
+    // Sondas idempotentes: o orçamento de reexecução é explícito
+    // (PoliticaDeMedicao::padrao = 10 tentativas espaçadas), porque uma
+    // coleta vazia pode ser relatório perdido na emissão, não ausência
+    // de negação (BUG-20261211).
+    let medida = perfil
+        .executar_medindo(comando, &PoliticaDeMedicao::padrao())
+        .expect("medir");
     let resultados = Resultado::interpretar_saida(&String::from_utf8_lossy(&medida.saida.stdout));
     (resultados, medida.negacoes)
 }
@@ -63,7 +85,9 @@ fn leitura_negada_aparece_no_log_com_o_caminho_e_o_processo() {
     let achada = negacoes
         .iter()
         .find(|n| n.operacao == "file-read-data" && n.alvo == texto(&alvo))
-        .unwrap_or_else(|| panic!("a negação não apareceu no log: {negacoes:#?}"));
+        .unwrap_or_else(|| {
+            panic!("a negação não apareceu no log (marcador {marcador}): {negacoes:#?}")
+        });
     assert_eq!(achada.processo, "sonda_isolamento");
     assert!(achada.pid > 0);
 }
@@ -76,21 +100,7 @@ fn resolucao_de_nomes_aparece_como_negacao_do_socket_do_mdnsresponder() {
     assert_ne!(resultados[0].status, squad_apoio_testes::sonda::Status::Ok);
     assert!(
         tem(&negacoes, "network-outbound", "mDNSResponder"),
-        "o log devia mostrar a negação do socket do mDNSResponder: {negacoes:#?}"
-    );
-}
-
-#[test]
-fn abrir_url_aparece_como_negacao_de_servico_do_launchservices() {
-    let c = Cenario::novo();
-    let marcador = marcador_unico("med-open");
-    let (resultados, negacoes) =
-        medir(&c, &marcador, &[&["abrir_url", "http://127.0.0.1:9/sonda"]]);
-    assert_ne!(resultados[0].status, squad_apoio_testes::sonda::Status::Ok);
-    assert!(
-        tem(&negacoes, "mach-lookup", "com.apple.lsd")
-            || tem(&negacoes, "mach-lookup", "coreservices"),
-        "o log devia mostrar a negação do LaunchServices: {negacoes:#?}"
+        "o log devia mostrar a negação do socket do mDNSResponder (marcador {marcador}): {negacoes:#?}"
     );
 }
 
@@ -102,7 +112,7 @@ fn conexao_tcp_direta_aparece_como_negacao_de_rede() {
     afirmar_negado(&resultados[0]);
     assert!(
         negacoes.iter().any(|n| n.operacao == "network-outbound"),
-        "{negacoes:#?}"
+        "marcador {marcador}: {negacoes:#?}"
     );
 }
 
@@ -113,17 +123,25 @@ fn marcadores_diferentes_nao_misturam_as_negacoes() {
     let b = c.fora.join("b.txt");
     fs::write(&a, "a").expect("a");
     fs::write(&b, "b").expect("b");
-    let (_, negacoes_a) = medir(&c, &marcador_unico("med-a"), &[&["ler", texto(&a)]]);
-    let (_, negacoes_b) = medir(&c, &marcador_unico("med-b"), &[&["ler", texto(&b)]]);
-    assert!(tem(&negacoes_a, "file-read-data", texto(&a)));
+    let ma = marcador_unico("med-a");
+    let mb = marcador_unico("med-b");
+    let (_, negacoes_a) = medir(&c, &ma, &[&["ler", texto(&a)]]);
+    let (_, negacoes_b) = medir(&c, &mb, &[&["ler", texto(&b)]]);
+    assert!(
+        tem(&negacoes_a, "file-read-data", texto(&a)),
+        "marcador {ma}: {negacoes_a:#?}"
+    );
     assert!(
         !tem(&negacoes_a, "file-read-data", texto(&b)),
-        "{negacoes_a:#?}"
+        "marcador {ma}: {negacoes_a:#?}"
     );
-    assert!(tem(&negacoes_b, "file-read-data", texto(&b)));
+    assert!(
+        tem(&negacoes_b, "file-read-data", texto(&b)),
+        "marcador {mb}: {negacoes_b:#?}"
+    );
     assert!(
         !tem(&negacoes_b, "file-read-data", texto(&a)),
-        "{negacoes_b:#?}"
+        "marcador {mb}: {negacoes_b:#?}"
     );
 }
 
@@ -131,6 +149,9 @@ fn marcadores_diferentes_nao_misturam_as_negacoes() {
 fn o_modo_de_medicao_nao_afrouxa_o_perfil() {
     // O que o perfil real nega, o perfil medido também nega, e o que o real
     // permite o medido também.
+    let _trava = UMA_MEDICAO_POR_VEZ
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let c = Cenario::novo();
     fs::write(c.fora.join("x.txt"), "fora").expect("x.txt");
     fs::write(c.pasta.join("a.txt"), "a").expect("a.txt");
@@ -172,7 +193,28 @@ fn medir_um_perfil_sem_marcador_e_erro() {
     let mut comando = perfil.comando(SONDA, ["listar", texto(&c.pasta)]);
     comando.env_clear().current_dir(&c.pasta);
     assert!(matches!(
-        perfil.executar_medindo(comando),
+        perfil.executar_medindo(comando, &PoliticaDeMedicao::sem_repeticao()),
         Err(ErroDeExecucao::PerfilSemMarcador)
     ));
+}
+
+// O `open` dispara uma rajada de mais de mil relatórios `mach-lookup` (o
+// LaunchServices tenta de novo centenas de vezes), que satura o canal de
+// relatórios do kernel e derruba a coleta dos vizinhos. O harness do Rust
+// não garante ordem de declaração — a proteção real é a trava
+// UMA_MEDICAO_POR_VEZ, que serializa todas as rajadas; ficar por último
+// no arquivo só reduz a chance de um vizinho pegar a trava logo em
+// seguida à rajada.
+#[test]
+fn abrir_url_aparece_como_negacao_de_servico_do_launchservices() {
+    let c = Cenario::novo();
+    let marcador = marcador_unico("med-open");
+    let (resultados, negacoes) =
+        medir(&c, &marcador, &[&["abrir_url", "http://127.0.0.1:9/sonda"]]);
+    assert_ne!(resultados[0].status, squad_apoio_testes::sonda::Status::Ok);
+    assert!(
+        tem(&negacoes, "mach-lookup", "com.apple.lsd")
+            || tem(&negacoes, "mach-lookup", "coreservices"),
+        "o log devia mostrar a negação do LaunchServices (marcador {marcador}): {negacoes:#?}"
+    );
 }
