@@ -15,6 +15,14 @@ serde = { version = "1.0.230", features = ["derive"] }
 squad_core = { path = "../core" }
 toml = "1.2.3"
 
+# `killpg`/`kill` e libproc (`proc_listpids`, `proc_pidinfo`) no processo
+# do harness (TSR 7.5, T-8; SD-05). Escolha `libc` em vez de `sysinfo`
+# justificada na PR: o T-8 já a exige para `killpg`, e `sysinfo` traria
+# uma árvore de dependências para chamar as duas funções que a `libc` já
+# expõe. Só macOS: o módulo `processo` que a usa só compila lá.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 # Herda `[workspace.lints.clippy]` da raiz (`unwrap_used`, `expect_used` e
 # `panic` negados). Sem esta seção, aquela do workspace não tem efeito
 # neste crate.

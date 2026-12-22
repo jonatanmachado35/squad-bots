@@ -26,9 +26,23 @@ path = "src/lib.rs"
 name = "sonda_isolamento"
 path = "src/bin/sonda_isolamento.rs"
 
+# Harness falso dos testes da sessão (TSR 6.3). Na SD-05 entra a parte de
+# processo e ambiente: lista o próprio ambiente, cria filho demorado,
+# neto, filho com nohup, filho em sessão nova e órfão que sai do grupo.
+# O protocolo ACP entra na SD-06.
+[[bin]]
+name = "acp_harness_falso"
+path = "src/bin/acp_harness_falso.rs"
+
+# `setsid`/`fork`/`execl` do acp_harness_falso (só unix; a peça do produto
+# é macOS nesta fatia).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # Os testes de integração usam o gerador e a execução do Seatbelt.
 [dev-dependencies]
 squad_adapters = { path = "../adapters" }
+squad_core = { path = "../core" }
 
 # Herda `[workspace.lints.clippy]` da raiz: vale também para os binários de
 # apoio de teste (achado N7 da fatia 1).

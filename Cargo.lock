@@ -2853,6 +2853,7 @@ dependencies = [
 name = "squad_adapters"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde",
  "squad_core",
  "toml",
@@ -2862,7 +2863,9 @@ dependencies = [
 name = "squad_apoio_testes"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "squad_adapters",
+ "squad_core",
 ]
 
 [[package]]
