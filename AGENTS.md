@@ -46,7 +46,7 @@ Fonte: página `_rules/regras-inegociaveis.md` do ai-memory. Em caso de divergê
 **Atualize esta seção a cada merge na `main`**, no mesmo PR da tarefa. É o único lugar que diz
 o que já foi feito; sem ela, um agent novo não sabe por onde continuar.
 
-Situação em 2026-12-11:
+Situação em 2026-12-22:
 
 - **Fatia atual: fatia 2, modo sob demanda.** Contrato: `specs/002-fatia-sob-demanda.md` (v1.2,
   aceita; CA37 a CA64) e `tsr/tsr-20261209-sob-demanda.md` (aprovado; tarefas SD-01 a SD-14 na
@@ -57,12 +57,17 @@ Situação em 2026-12-11:
   Seatbelt em negação por padrão e `sonda_isolamento`, PR 8), SD-02 (cadastro e validação
   do projeto sob demanda — CA37 a CA41, CA34 regra, catálogo como dado, layout de diretórios
   por projeto e por harness, `projeto.toml` — inclui as decisões 1 e 2 da seção 12.1 do TSR,
-  PR 11) e SD-04 (PR desta tarefa): proxy CONNECT de domínios em loopback, com lista de
-  destinos, resolução e conexão injetáveis, registro em memória sem conteúdo e ciclo de vida
-  fail-closed.
-- **Próximas, sem tela:** SD-05 (liberada por SD-03 e SD-04) e SD-09 (consumo em SQLite;
-  liberada por SD-01 e SD-02). Depois SD-06 a SD-08, SD-10, SD-11 e SD-14, na ordem de
-  dependência da seção 10 do TSR.
+  PR 11), SD-04 (proxy CONNECT de domínios em loopback, com lista de destinos, resolução e
+  conexão injetáveis, registro em memória sem conteúdo e ciclo de vida fail-closed, PR 12)
+  e SD-05 (PR desta tarefa): processo do harness — ambiente em lista fechada, conferência 4,
+  grupo de processos próprio, rastreio de descendentes a cada 1 s com instante de início,
+  encerramento na ordem do TSR com relatório, quarentena de push — e a parte de processo e
+  ambiente do `acp_harness_falso`.
+- **Próximas, sem tela:** SD-06 (cliente ACP genérico e parte de protocolo do
+  `acp_harness_falso`; liberada por SD-01 e SD-05), SD-08 (credencial: cofre, entrega pelo
+  mecanismo do perfil, CA42, varredura sentinela; liberada por SD-02 e SD-05) e SD-09
+  (consumo em SQLite; liberada por SD-01 e SD-02). Depois SD-07, SD-10, SD-11 e SD-14, na
+  ordem de dependência da seção 10 do TSR.
 - **Bloqueadas:** SD-12 e SD-13 (interface), até existir o design das telas do sob demanda
   (pergunta 16 da spec 002); o `DESIGN.md` e a pasta `design/` são de outra sessão.
 - **Parada:** fatia 1 (devops vigilante), até o dono decidir onde a esteira-cobaia roda (spec
