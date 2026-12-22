@@ -14,8 +14,9 @@
 //! - [`consumo`]: limite diário de turnos (CA64), portas de relógio e de
 //!   armazenamento;
 //! - [`segredo`]: texto sensível com `Debug` e `Display` mascarados;
-//! - [`projeto`]: só os tipos mínimos que a sessão precisa (o cadastro
-//!   completo é da SD-02);
+//! - [`projeto`]: identificador e modo de autenticação (usados pela
+//!   sessão e pelo consumo), mais o cadastro completo e a validação da
+//!   pasta (SD-02): [`projeto::sob_demanda`] e [`projeto::pasta`];
 //! - `falsos` (feature `falsos`): duplos de teste.
 
 pub mod catalogo;
