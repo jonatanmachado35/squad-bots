@@ -158,7 +158,12 @@ passo "cargo clippy --all-targets --locked -- -D warnings" \
   cargo clippy --all-targets --locked -- -D warnings
 passo "nenhum literal de caminho absoluto" conferir_caminho_absoluto
 passo "cargo build --workspace --locked" cargo build --workspace --locked
-passo "cargo test --workspace --locked" cargo test --workspace --locked
+# `--no-fail-fast`: um binário de teste que falha não aborta os demais —
+# todos os crates do workspace são exercitados e as falhas aparecem de uma
+# vez; o cargo ainda sai com erro no fim se algum falhou. Sem ele, uma
+# suíte flaky (a `medicao`) escondia se o `squad_core` passava.
+passo "cargo test --workspace --locked --no-fail-fast" \
+  cargo test --workspace --locked --no-fail-fast
 passo "cargo deny --locked check" rodar_cargo_deny
 
 titulo "árvore intacta (git status --porcelain antes e depois)"

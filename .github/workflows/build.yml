@@ -279,8 +279,13 @@ jobs:
       - name: cargo build
         run: cargo build --workspace --locked
 
+      # `--no-fail-fast`: um binário de teste que falha não aborta os
+      # demais — todos os crates do workspace são exercitados e a lista
+      # completa de falhas aparece de uma vez, em vez de esconder se os
+      # outros crates passavam (BUG-20261211). O passo continua saindo com
+      # erro no fim se qualquer binário falhou.
       - name: cargo test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
       # CA27 e decisão 006: o produto é proprietário e não pode distribuir
       # código GPL nem AGPL. Bloqueante. O relatório sai como artefato para
