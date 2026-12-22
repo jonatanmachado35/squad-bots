@@ -11,7 +11,10 @@
 //!   pasta, posição em relação a um repositório `git`, varredura de
 //!   hardlink de segredo, layout de diretórios por projeto e por harness,
 //!   e `projeto.toml`.
+//! - [`proxy`]: proxy CONNECT com lista de destinos, registro em memória
+//!   e resolvedor injetável (SD-04).
 
 pub mod catalogo;
 pub mod isolamento;
 pub mod projeto;
+pub mod proxy;
