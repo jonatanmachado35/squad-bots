@@ -102,6 +102,12 @@ fn o_falso_recebe_so_a_lista_fechada_nome_a_nome() {
         .lines()
         .filter_map(|l| l.strip_prefix("ENV\t"))
         .filter_map(|l| l.split('=').next().map(str::to_string))
+        // `__CF_USER_TEXT_ENCODING` é injetada pela libSystem **depois**
+        // do execve (decidido pelo SDK com que o filho foi linkado, não
+        // pelo ambiente): nem `env_clear()` a remove. É um indicativo de
+        // codificação de texto, nunca um canal de credencial — por isso
+        // a comparação a exclui, com o desvio documentado aqui (SD-08).
+        .filter(|n| n != "__CF_USER_TEXT_ENCODING")
         .collect();
     assert_eq!(
         nomes_recebidos, nomes_esperados,

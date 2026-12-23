@@ -27,6 +27,10 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0"
 squad_core = { path = "../core" }
 toml = "1.2.3"
+# sem `apple-native` o keyring cai no store `mock` (em memória, por
+# entrada) — gravar "funciona" e ler nunca acha nada (descoberto na
+# medição do teste real do cofre, SD-08).
+keyring = { version = "3", features = ["apple-native"] }
 
 # Os testes de integração do consumo montam a regra de consumo do núcleo
 # sobre o banco real, com o `RelogioFalso` para controlar a virada do

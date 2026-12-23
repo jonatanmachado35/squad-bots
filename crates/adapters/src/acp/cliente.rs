@@ -111,6 +111,27 @@ pub struct CredencialDoProtocolo {
     pub chave: Arc<Segredo>,
 }
 
+/// A credencial que o cliente recebe da montagem da sessão (o que a
+/// `credencial::preparar_entrega` resolveu). **Toda variante que
+/// carrega chave carrega também o filtro de máscara** — é o tipo, não
+/// uma convenção, que torna impossível montar uma sessão com a chave
+/// entregue ao harness sem que o mascaramento correspondente esteja
+/// ativo (BUG-01 do QA, rodada 1 da SD-08: a entrega por variáveis
+/// deixava a chave fora do `filtro_da_chave`).
+pub enum CredencialDoCliente {
+    /// Sem credencial (modo login oficial).
+    Nenhuma,
+    /// Entrega pelo canal do protocolo: a mesma `Arc<Segredo>` monta o
+    /// `authenticate` e mascara todo texto harness→dev.
+    Canal(CredencialDoProtocolo),
+    /// Entrega por variáveis de ambiente: a chave já foi ao `env` do
+    /// processo (que é o caminho de entrega — ela CHEGA ao harness por
+    /// contrato); aqui ela alimenta **só** o filtro de máscara, para o
+    /// harness não devolvê-la em claro pelo stderr, pelos eventos nem
+    /// pelos erros.
+    Filtro(Arc<Segredo>),
+}
+
 /// Como o processo do harness nasce. Quem monta a sessão decide o
 /// comando (sandbox-exec, argumentos do perfil, ambiente fechado); o
 /// cliente só fala pelos canais.
@@ -454,16 +475,28 @@ pub struct ClienteAcp {
 impl ClienteAcp {
     /// Monta o cliente. Nada acontece até `abrir`.
     ///
+    /// `credencial`: a [`CredencialDoCliente`] resolvida pela entrega
+    /// (`credencial::preparar_entrega`). Qualquer mecanismo que entregue
+    /// chave ao harness entrega junto o filtro de máscara — o enum não
+    /// tem como representar "chave sem filtro".
+    ///
     /// `filtros_de_segredo_extras`: textos a mascarar no `stderr`
-    /// capturado (a chave do `CredencialDoProtocolo` entra sozinha).
+    /// capturado, além da chave (que entra sozinha pela credencial).
     pub fn novo(
         perfil: PerfilDeHarness,
         lancador: Lancador,
         configuracao: ConfiguracaoDoCliente,
-        credencial: Option<CredencialDoProtocolo>,
+        credencial: CredencialDoCliente,
         filtros_de_segredo_extras: Vec<String>,
     ) -> Self {
-        let filtro_da_chave = credencial.as_ref().map(|c| Arc::clone(&c.chave));
+        let (credencial, filtro_da_chave) = match credencial {
+            CredencialDoCliente::Nenhuma => (None, None),
+            CredencialDoCliente::Canal(credencial) => {
+                let filtro = Arc::clone(&credencial.chave);
+                (Some(credencial), Some(filtro))
+            }
+            CredencialDoCliente::Filtro(segredo) => (None, Some(segredo)),
+        };
         Self {
             nucleo: Arc::new(Nucleo {
                 escritor: Mutex::new(None),
@@ -699,19 +732,40 @@ impl SessaoDeAgent for ClienteAcp {
                 "a sessão já está aberta".to_string(),
             ));
         }
-        // Modo endereço e chave com entrega pelo canal, mas sem a
-        // credencial: abrir assim seria uma sessão silenciosamente sem
-        // `authenticate`, recusada pelo harness só depois. Falha logo,
-        // antes de subir o processo.
-        if pedido.modo_de_autenticacao == ModoDeAutenticacao::EnderecoEChave
-            && self.perfil.credencial_pelo_canal
-            && self.credencial.is_none()
-        {
-            return Err(ErroDeSessao::EstadoInvalido(
-                "o modo endereço e chave pede a credencial pelo canal, \
-                 mas nenhuma CredencialDoProtocolo foi entregue"
-                    .to_string(),
-            ));
+        // Modo endereço e chave **sempre** exige a credencial do
+        // mecanismo que o perfil declara — falha antes de subir o
+        // processo, nunca sessão silenciosamente não autenticada
+        // (BUG-03 do QA: o check só cobria o canal, e um
+        // `CredencialDoCliente::Nenhuma` num perfil de variáveis abria
+        // a sessão sem credencial e sem filtro).
+        //
+        // - `credencial_pelo_canal`: exige a `Canal` (a que monta o
+        //   `authenticate`). Uma `Filtro` aqui é composição errada —
+        //   chave que nunca sai.
+        // - entrega por variáveis: exige a `Filtro` — a única prova
+        //   que este cliente tem de que a composição entregou a chave
+        //   ao `env` (`em_ambiente_e_cliente` só produz `Filtro` junto
+        //   com as variáveis). O `Canal` também carrega
+        //   `filtro_da_chave`, mas vem com `credencial.is_some()`:
+        //   `credencial.is_none() && filtro_da_chave.is_some()` é
+        //   exatamente a variante `Filtro`, nem `Nenhuma` nem `Canal`.
+        if pedido.modo_de_autenticacao == ModoDeAutenticacao::EnderecoEChave {
+            let credencial_do_mecanismo = if self.perfil.credencial_pelo_canal {
+                self.credencial.is_some()
+            } else {
+                self.credencial.is_none() && self.filtro_da_chave.is_some()
+            };
+            if !credencial_do_mecanismo {
+                let mecanismo = if self.perfil.credencial_pelo_canal {
+                    "pelo canal do protocolo"
+                } else {
+                    "por variáveis de ambiente"
+                };
+                return Err(ErroDeSessao::EstadoInvalido(format!(
+                    "o modo endereço e chave pede a credencial {mecanismo}, \
+                     mas nenhuma credencial desse mecanismo foi entregue"
+                )));
+            }
         }
         *travar(&self.nucleo.saida) = Some(saida);
 

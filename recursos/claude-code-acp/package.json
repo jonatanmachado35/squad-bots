@@ -1,0 +1,9 @@
+{
+  "name": "squad-bots-claude-code-acp",
+  "private": true,
+  "description": "Adaptador ACP do Claude Code, fixado pelo lock (TSR T-14). O app nao distribui: este manifesto so fixa a versao instalada por `npm ci` na maquina do dono.",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.115.1"
+  }
+}

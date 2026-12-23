@@ -4,6 +4,9 @@
 //! `GIT_TERMINAL_PROMPT=0`).
 //!
 //! - [`quarentena`]: repositório nu de quarentena de push (TSR 7.6, CA57).
-//! - `credencial` (SD-08): detecção de presença do CA42.
+//! - [`credencial`]: detecção de presença de credencial na configuração
+//!   local e por worktree (SD-08, TSR 7.7, CA42). Resultado só com
+//!   presença e tipo — nunca o valor.
 
+pub mod credencial;
 pub mod quarentena;

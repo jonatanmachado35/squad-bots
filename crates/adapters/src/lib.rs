@@ -27,10 +27,18 @@
 //!   `PerfilDeHarness`, o que muda de um para outro como dado.
 //! - [`acp`]: cliente ACP genérico (SD-06): JSON-RPC 2.0 sobre stdio do
 //!   processo do harness, uma mensagem por linha, threads dedicadas.
+//! - [`cofre`]: cofre do sistema pelo `keyring` (SD-08): a chave do modo
+//!   endereço e chave por referência opaca, lida no instante da abertura
+//!   (CA60, CA33).
+//! - [`credencial`]: entrega da credencial pelo mecanismo do perfil
+//!   (SD-08): variáveis de ambiente ou canal do protocolo, com falha
+//!   antes de subir o processo (TSR 7.2 item 3, CA60).
 
 pub mod acp;
 pub mod armazenamento;
 pub mod catalogo;
+pub mod cofre;
+pub mod credencial;
 pub mod git_local;
 pub mod harness;
 pub mod isolamento;
