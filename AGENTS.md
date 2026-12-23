@@ -46,7 +46,7 @@ Fonte: página `_rules/regras-inegociaveis.md` do ai-memory. Em caso de divergê
 **Atualize esta seção a cada merge na `main`**, no mesmo PR da tarefa. É o único lugar que diz
 o que já foi feito; sem ela, um agent novo não sabe por onde continuar.
 
-Situação em 2026-12-22:
+Situação em 2026-12-23:
 
 - **Fatia atual: fatia 2, modo sob demanda.** Contrato: `specs/002-fatia-sob-demanda.md` (v1.2,
   aceita; CA37 a CA64) e `tsr/tsr-20261209-sob-demanda.md` (aprovado; tarefas SD-01 a SD-14 na
@@ -70,13 +70,22 @@ Situação em 2026-12-22:
   tarefa): cliente ACP genérico — transporte JSON-RPC por linha com escritora/leitora,
   mensagens serde tolerantes, `ClienteAcp` implementando `SessaoDeAgent` parametrizado por
   perfil, mascaramento de segredo em todo texto harness→dev — e a parte de protocolo do
-  `acp_harness_falso`. **Ponto de atenção:** `conferencias_stub_da_sd06()` é provisória —
+  `acp_harness_falso`, PR 15) e SD-08 (PR desta tarefa): credencial — cofre keyring com
+  referência opaca `chave:v1:<id>` no `projeto.toml`, entrega pelo mecanismo do perfil
+  (`Variaveis` no ambiente ou `CanalDoProtocolo`), `CredencialDoCliente` como enum fechado
+  que torna chave sem máscara não-representável, fail-closed simétrico (credencial ausente
+  ou do mecanismo errado falha antes de subir o processo), detecção do CA42 dos 13 itens
+  do TSR 7.7 com valores só em memória, varredura sentinela do CA60 nos dois mecanismos,
+  e a preparação do adaptador do Claude Code (T-14) com lock fixo em `recursos/` e teste
+  de licenças. **Pontos de atenção:** `conferencias_stub_da_sd06()` é provisória —
   a fábrica de sessão (SD-07+) compõe as conferências reais e a apaga; se ela chegar à
-  SD-07, o CA43 morre.
-- **Próximas, sem tela:** SD-08 (credencial: cofre, entrega pelo mecanismo do perfil, CA42,
-  varredura sentinela; liberada por SD-02 e SD-05) e SD-07 (perfis reais dos três harnesses;
-  depende da SD-06 e da decisão N1 do dono — pendência 1). Depois SD-10, SD-11 e SD-14, na
-  ordem de dependência da seção 10 do TSR.
+  SD-07, o CA43 morre. Critérios que a SD-07 herda desta tarefa: recusar `Canal` em
+  `LoginOficial` no `abrir` ou garantir que a fábrica nunca compõe (authenticate é por
+  perfil, não por modo); compor a entrega da credencial por `em_ambiente_e_cliente()`,
+  que carrega as duas metades juntas.
+- **Próximas, sem tela:** SD-07 (perfis reais dos três harnesses; depende da SD-06 e da
+  decisão N1 do dono — pendência 1). Depois SD-10, SD-11 e SD-14, na ordem de dependência
+  da seção 10 do TSR.
 - **Bloqueadas:** SD-12 e SD-13 (interface), até existir o design das telas do sob demanda
   (pergunta 16 da spec 002); o `DESIGN.md` e a pasta `design/` são de outra sessão.
 - **Parada:** fatia 1 (devops vigilante), até o dono decidir onde a esteira-cobaia roda (spec
