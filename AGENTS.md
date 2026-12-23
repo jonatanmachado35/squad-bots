@@ -58,20 +58,25 @@ Situação em 2026-12-22:
   do projeto sob demanda — CA37 a CA41, CA34 regra, catálogo como dado, layout de diretórios
   por projeto e por harness, `projeto.toml` — inclui as decisões 1 e 2 da seção 12.1 do TSR,
   PR 11), SD-04 (proxy CONNECT de domínios em loopback, com lista de destinos, resolução e
-  conexão injetáveis, registro em memória sem conteúdo e ciclo de vida fail-closed, PR 12)
-  e SD-05 (processo do harness — ambiente em lista fechada, conferência 4, grupo de
-  processos próprio, rastreio de descendentes a cada 1 s com instante de início, encerramento
-  na ordem do TSR com relatório, quarentena de push — e a parte de processo e ambiente do
-  `acp_harness_falso`, PR 13) e SD-09 (PR desta tarefa): consumo persistido em SQLite —
-  `<dados>/estado.db` com a tabela `consumo_turnos (projeto_id, dia_local, turnos)`, migração
-  por `user_version`, implementação real da porta de armazenamento de consumo e o
-  `RelogioDoSistema` — CA64 e CA35. Nota: o TSR cita `chrono` no 7.9, mas o cargo deny o
-  reprova (RUSTSEC unmaintained); entrou `time`, a alternativa que o próprio 7.9 prevê.
-- **Próximas, sem tela:** SD-06 (cliente ACP genérico e parte de protocolo do
-  `acp_harness_falso`; liberada por SD-01 e SD-05, **em implementação paralela em outra
-  worktree**) e SD-08 (credencial: cofre, entrega pelo mecanismo do perfil, CA42, varredura
-  sentinela; liberada por SD-02 e SD-05). Depois SD-07, SD-10, SD-11 e SD-14, na ordem de
-  dependência da seção 10 do TSR.
+  conexão injetáveis, registro em memória sem conteúdo e ciclo de vida fail-closed, PR 12),
+  SD-05 (processo do harness — ambiente em lista fechada, conferência 4, grupo de processos
+  próprio, rastreio de descendentes a cada 1 s com instante de início, encerramento na ordem
+  do TSR com relatório, quarentena de push — e a parte de processo e ambiente do
+  `acp_harness_falso`, PR 13), SD-09 (consumo persistido em SQLite — `<dados>/estado.db` com
+  a tabela `consumo_turnos (projeto_id, dia_local, turnos)`, migração por `user_version`,
+  implementação real da porta de armazenamento de consumo e o `RelogioDoSistema` — CA64 e
+  CA35, PR 14; nota: o TSR cita `chrono` no 7.9, mas o cargo deny o reprova por RUSTSEC
+  unmaintained, entrou `time`, a alternativa que o próprio 7.9 prevê) e SD-06 (PR desta
+  tarefa): cliente ACP genérico — transporte JSON-RPC por linha com escritora/leitora,
+  mensagens serde tolerantes, `ClienteAcp` implementando `SessaoDeAgent` parametrizado por
+  perfil, mascaramento de segredo em todo texto harness→dev — e a parte de protocolo do
+  `acp_harness_falso`. **Ponto de atenção:** `conferencias_stub_da_sd06()` é provisória —
+  a fábrica de sessão (SD-07+) compõe as conferências reais e a apaga; se ela chegar à
+  SD-07, o CA43 morre.
+- **Próximas, sem tela:** SD-08 (credencial: cofre, entrega pelo mecanismo do perfil, CA42,
+  varredura sentinela; liberada por SD-02 e SD-05) e SD-07 (perfis reais dos três harnesses;
+  depende da SD-06 e da decisão N1 do dono — pendência 1). Depois SD-10, SD-11 e SD-14, na
+  ordem de dependência da seção 10 do TSR.
 - **Bloqueadas:** SD-12 e SD-13 (interface), até existir o design das telas do sob demanda
   (pergunta 16 da spec 002); o `DESIGN.md` e a pasta `design/` são de outra sessão.
 - **Parada:** fatia 1 (devops vigilante), até o dono decidir onde a esteira-cobaia roda (spec
