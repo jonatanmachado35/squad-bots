@@ -1,0 +1,51 @@
+[package]
+name = "squad_conformidade"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Executor da suíte de conformidade (CA62, TSR seção 10 SD-10) e do roteiro de medição do CA56 — nunca dependência do app."
+
+# O executor de conformidade (TSR 8, item SD-10): a única peça que abre
+# sessão com harness AINDA NÃO medido — é ele quem produz a prova
+# (`montar_para_conformidade`, decisão
+# `2026-12-23-prova-de-conformidade-na-abertura.md`, N1). Nunca é
+# dependência do `app` (`src-tauri`): a revisão confere por busca que
+# `src-tauri/Cargo.toml` não cita `squad_conformidade`.
+
+[lib]
+name = "squad_conformidade"
+path = "src/lib.rs"
+
+# Executor da suíte CA62: percorre abertura, modos, permissões, plano,
+# ambiente, rede e credencial num harness e produz o registro de
+# conformidade (rascunho) em docs/conformidade/<harness>/<versao>.md.
+[[bin]]
+name = "conformidade"
+path = "src/bin/conformidade.rs"
+
+# Medidor de perfis reais (CA56): roda o comando ACP ou de versão de um
+# perfil real sob o Seatbelt em modo de medição e imprime as negações —
+# o roteiro da SD-07 movido para cá (o executor e o medidor são do mesmo
+# dono: a conformidade).
+[[bin]]
+name = "medidor_de_perfis"
+path = "src/bin/medidor_de_perfis.rs"
+
+[dependencies]
+squad_adapters = { path = "../adapters" }
+squad_core = { path = "../core" }
+# `serde`/`serde_json`/`toml`: o registro de conformidade é markdown com
+# bloco TOML — a serialização é do crate, nunca hand-rolled.
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "1.0"
+
+[dev-dependencies]
+squad_apoio_testes = { path = "../apoio_testes" }
+
+# Herda `[workspace.lints.clippy]` da raiz: vale também para os binários
+# do executor (achado N7 da fatia 1).
+[lints]
+workspace = true

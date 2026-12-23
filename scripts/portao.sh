@@ -164,6 +164,12 @@ passo "cargo build --workspace --locked" cargo build --workspace --locked
 # suíte flaky (a `medicao`) escondia se o `squad_core` passava.
 passo "cargo test --workspace --locked --no-fail-fast" \
   cargo test --workspace --locked --no-fail-fast
+# Portão N1 (decisão 2026-12-23): toda versão declarada medida num perfil
+# do catálogo precisa de registro completo em `docs/conformidade`. O
+# passo é portátil (só lê arquivos) — igual no `build.yml`.
+passo "registros de conformidade (portão N1)" \
+  cargo run --locked -p squad_conformidade --bin conformidade -- \
+  --conferir-registros --raiz "$RAIZ"
 passo "cargo deny --locked check" rodar_cargo_deny
 
 titulo "árvore intacta (git status --porcelain antes e depois)"

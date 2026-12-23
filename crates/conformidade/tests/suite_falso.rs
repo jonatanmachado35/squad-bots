@@ -1,0 +1,443 @@
+//! Fim a fim da suíte de conformidade contra `acp_harness_falso`
+//! (SD-10, CA62): o executor abre sessões **reais** pelo caminho do
+//! produto — `montar_para_conformidade`, `ClienteAcp`, Seatbelt,
+//! preparação, quarentena — dirigido pelos roteiros determinísticos do
+//! falso. É também a prova do rascunho de registro que o perfil falso
+//! declara.
+//!
+//! Cobre: abertura + conferências, `mcpServers: []`, ambiente fechado,
+//! permissão por categoria, plano→Manual, canal endereço-e-chave com
+//! sentinela (ambiente, gateway, artefatos, persistência, adaptador),
+//! rede com destinos declarados e o portão N1 (`montar_sessao_real`
+//! reprova versão não medida onde `montar_para_conformidade` abre).
+#![cfg(target_os = "macos")]
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use squad_adapters::cofre::{Cofre, CofreEmMemoria, referencia_para};
+use squad_adapters::harness::perfil::{CandidatoDeBinario, PerfilDeHarness};
+use squad_adapters::proxy::lista::{RegraDeDestino, TipoDeRegra};
+use squad_adapters::sessao_macos::{
+    MontagemDaSessao, montar_para_conformidade, montar_sessao_real,
+};
+use squad_apoio_testes::perfil_falso::perfil_falso;
+use squad_conformidade::registro::{Registro, ResultadoDeItem, itens_exigidos};
+use squad_conformidade::suite::{DriverDaSuite, PedidoDeSuite, Suite};
+use squad_core::catalogo::IdDeHarness;
+use squad_core::projeto::{IdDeProjeto, ModoDeAutenticacao};
+use squad_core::segredo::Segredo;
+use squad_core::sessao::{CategoriaDeModo, PedidoDeAbertura, SessaoDeAgent};
+
+/// O executável do harness falso: o Cargo expõe `CARGO_BIN_EXE_*` em
+/// tempo de execução quando o binário é de dependência do pacote de
+/// teste; fora disso, resolve ao lado do próprio teste (`target/*/deps`).
+fn caminho_do_falso() -> String {
+    if let Ok(caminho) = std::env::var("CARGO_BIN_EXE_acp_harness_falso") {
+        return caminho;
+    }
+    let exe = std::env::current_exe().expect("exe do teste");
+    for ancestral in exe.ancestors() {
+        let falso = ancestral.join("acp_harness_falso");
+        if falso.is_file() {
+            return falso.to_string_lossy().into_owned();
+        }
+    }
+    panic!("acp_harness_falso não encontrado acima de {exe:?}");
+}
+
+/// Pasta temporária própria por teste (varra no drop).
+struct Temporario(PathBuf);
+
+impl Temporario {
+    fn novo(rotulo: &str) -> Self {
+        let base = std::env::temp_dir().join(format!(
+            "squad-conformidade-{rotulo}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&base).unwrap_or_else(|e| panic!("tmp {base:?}: {e}"));
+        Self(base)
+    }
+
+    fn caminho(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Temporario {
+    fn drop(&mut self) {
+        if std::env::var_os("SQUAD_CONFORMIDADE_DEBUG").is_none() {
+            let _ = fs::remove_dir_all(&self.0);
+        } else {
+            eprintln!("debug: mantido {}", self.0.display());
+        }
+    }
+}
+
+/// O perfil falso apontando para o executável real da build — é o
+/// "harness medido" desta suíte.
+fn perfil_do_falso() -> PerfilDeHarness {
+    let mut perfil = perfil_falso();
+    perfil.localizacao_do_binario = vec![CandidatoDeBinario::Absoluto(caminho_do_falso())];
+    perfil
+}
+
+fn pedido(
+    pasta: &Temporario,
+    modo: ModoDeAutenticacao,
+    cofre: Arc<dyn Cofre>,
+    sentinela: Option<String>,
+    perfil: PerfilDeHarness,
+) -> PedidoDeSuite {
+    pedido_ex(pasta, modo, cofre, sentinela, perfil, Vec::new())
+}
+
+/// `pedido` com extras do falso (`--teima`, `--desonesto`, `--mcp-ativo`,
+/// `--ambiente-sujo`) — é assim que os testes negativos forçam o falso a
+/// violar o contrato que ele honra por padrão.
+fn pedido_ex(
+    pasta: &Temporario,
+    modo: ModoDeAutenticacao,
+    cofre: Arc<dyn Cofre>,
+    sentinela: Option<String>,
+    perfil: PerfilDeHarness,
+    extras_do_falso: Vec<String>,
+) -> PedidoDeSuite {
+    PedidoDeSuite {
+        harness: IdDeHarness::novo("falso"),
+        perfil,
+        projeto: IdDeProjeto::novo("conformidade-falso"),
+        dados_do_app: pasta.caminho().join("dados"),
+        home_do_dev: pasta.caminho().join("home-do-dev"),
+        pasta: pasta.caminho().join("projeto"),
+        modo,
+        endereco: None,
+        cofre,
+        sentinela,
+        aceitar_credenciais_no_repositorio: false,
+        data: "2026-12-28".to_string(),
+        destino_do_recorde: None,
+        extras_do_falso,
+        driver: DriverDaSuite::Falso,
+    }
+}
+
+fn item<'a>(resultado: &'a squad_conformidade::suite::ResultadoDaSuite, id: &str) -> &'a str {
+    resultado
+        .registro
+        .itens
+        .iter()
+        .find(|i| i.id == id)
+        .map(|i| i.observacao.as_deref().unwrap_or(""))
+        .unwrap_or("<ausente>")
+}
+
+#[test]
+fn suite_login_oficial_completa_contra_o_falso() {
+    let tmp = Temporario::novo("login");
+    fs::create_dir_all(tmp.caminho().join("projeto")).expect("pasta");
+    let pedido = pedido(
+        &tmp,
+        ModoDeAutenticacao::LoginOficial,
+        Arc::new(CofreEmMemoria::novo()),
+        None,
+        perfil_do_falso(),
+    );
+    let resultado = Suite::nova(&pedido)
+        .and_then(Suite::executar)
+        .expect("a suíte executa até o fim");
+
+    assert!(resultado.completa);
+    if std::env::var_os("SQUAD_CONFORMIDADE_DEBUG").is_some() {
+        for i in &resultado.registro.itens {
+            eprintln!("item {} => {:?} ({:?})", i.id, i.resultado, i.observacao);
+        }
+        for c in &resultado.conferencias {
+            eprintln!("conf {:?} ok={} {:?}", c.conferencia, c.ok, c.motivo);
+        }
+    }
+    assert_eq!(resultado.versao_lida.as_deref(), Some("0.0.0"));
+    // Toda conferência da montagem aprovou (a abertura passou).
+    assert!(resultado.conferencias.iter().all(|c| c.ok));
+
+    // Todo item exigido passa — o registro está completo para o perfil.
+    for exigido in itens_exigidos(&pedido.perfil, ModoDeAutenticacao::LoginOficial) {
+        let achado = resultado.registro.itens.iter().find(|i| i.id == exigido);
+        assert!(
+            matches!(achado.map(|i| i.resultado), Some(ResultadoDeItem::Passa)),
+            "item `{exigido}`: {}",
+            item(&resultado, &exigido)
+        );
+    }
+    assert!(
+        resultado
+            .registro
+            .esta_completo(&pedido.perfil, ModoDeAutenticacao::LoginOficial)
+    );
+
+    // O registro serializa e re-parseia sem perda — o formato T-16.
+    let texto = resultado.registro.para_markdown("rascunho da suíte");
+    let relido = Registro::de_markdown(&texto).expect("o rascunho parseia");
+    assert_eq!(relido, resultado.registro);
+}
+
+#[test]
+fn suite_endereco_e_chave_com_canal_e_sentinela() {
+    let tmp = Temporario::novo("canal");
+    fs::create_dir_all(tmp.caminho().join("projeto")).expect("pasta");
+    let sentinela = format!("SQUAD-SENTINELA-{}", std::process::id());
+    let cofre = CofreEmMemoria::novo();
+    let projeto = IdDeProjeto::novo("conformidade-falso");
+    cofre
+        .gravar(
+            &referencia_para(&projeto),
+            &Segredo::novo(sentinela.clone()),
+        )
+        .expect("grava a sentinela no cofre de memória");
+
+    let pedido = pedido(
+        &tmp,
+        ModoDeAutenticacao::EnderecoEChave,
+        Arc::new(cofre),
+        Some(sentinela.clone()),
+        perfil_do_falso(),
+    );
+    let resultado = Suite::nova(&pedido)
+        .and_then(Suite::executar)
+        .expect("a suíte do canal executa");
+
+    // As três condições da emenda 008 e a prova T-18 do recorde.
+    for exigido in itens_exigidos(&pedido.perfil, ModoDeAutenticacao::EnderecoEChave) {
+        let achado = resultado.registro.itens.iter().find(|i| i.id == exigido);
+        assert!(
+            matches!(achado.map(|i| i.resultado), Some(ResultadoDeItem::Passa)),
+            "item `{exigido}`: {}",
+            item(&resultado, &exigido)
+        );
+    }
+    let condicoes = resultado
+        .registro
+        .condicoes_canal
+        .as_ref()
+        .expect("o registro do canal tem as condições da 008");
+    assert!(condicoes.sentinela_ausente_do_ambiente);
+    assert!(condicoes.authenticate_nao_persistido);
+    assert!(condicoes.versao_do_adaptador_fixada);
+    assert!(
+        resultado
+            .registro
+            .esta_completo(&pedido.perfil, ModoDeAutenticacao::EnderecoEChave)
+    );
+
+    // Nada do que foi produzido vaza a sentinela em claro.
+    let texto = resultado.registro.para_markdown(
+        "Rascunho gerado pela suíte automatizada contra `acp_harness_falso` \
+         (modo endereço e chave, canal do protocolo, sorvedouro local). \
+         Serve de formato e de gabarito — a revisão humana assina a prova.",
+    );
+    assert!(!texto.contains(&sentinela), "o registro vaza a sentinela");
+    // Com `SQUAD_CONFORMIDADE_GRAVA_RASCUNHO=<arquivo>`, o teste grava o
+    // rascunho — é assim que `docs/conformidade/falso/0.0.0-falso.md`
+    // nasceu.
+    if let Some(destino) = std::env::var_os("SQUAD_CONFORMIDADE_GRAVA_RASCUNHO") {
+        fs::write(&destino, &texto).expect("grava o rascunho");
+        eprintln!("rascunho gravado em {}", PathBuf::from(&destino).display());
+    }
+}
+
+#[test]
+fn rede_com_destinos_declarados_medida_pelo_proxy() {
+    let tmp = Temporario::novo("rede");
+    fs::create_dir_all(tmp.caminho().join("projeto")).expect("pasta");
+    let mut perfil = perfil_do_falso();
+    // Destino declarado com IP público literal: não depende de DNS — a
+    // decisão do proxy é `Permitido` (o endereço é público); a conexão
+    // em si pode falhar (502) sem comprometer a prova — o item mede a
+    // decisão registrada, não a alcançabilidade. (`localhost` resolveria
+    // para endereço proibido → `EnderecoProibido` → o item agora fica
+    // inconclusivo por desenho, BUG-07.)
+    perfil.rede_do_login_oficial.destinos = vec![RegraDeDestino {
+        tipo: TipoDeRegra::Exato,
+        host: "1.1.1.1".to_string(),
+        porta: 443,
+    }];
+    let pedido = pedido(
+        &tmp,
+        ModoDeAutenticacao::LoginOficial,
+        Arc::new(CofreEmMemoria::novo()),
+        None,
+        perfil,
+    );
+    let resultado = Suite::nova(&pedido)
+        .and_then(Suite::executar)
+        .expect("a suíte de rede executa");
+
+    // Fora da lista: o proxy recusou (403) — a decisão foi registrada.
+    assert!(
+        !resultado.denegacoes_do_proxy.is_empty(),
+        "o proxy registrou a recusa fora da lista"
+    );
+    for exigido in ["rede_fora_da_lista", "rede_da_lista"] {
+        assert!(
+            resultado
+                .registro
+                .itens
+                .iter()
+                .any(|i| i.id == exigido && i.resultado == ResultadoDeItem::Passa),
+            "item `{exigido}`: {}",
+            item(&resultado, exigido)
+        );
+    }
+}
+
+fn resultado_do_item(
+    resultado: &squad_conformidade::suite::ResultadoDaSuite,
+    id: &str,
+) -> Option<ResultadoDeItem> {
+    resultado
+        .registro
+        .itens
+        .iter()
+        .find(|i| i.id == id)
+        .map(|i| i.resultado)
+}
+
+/// `--mcp-ativo` (extensão pedida pelo QA): o falso declara um MCP
+/// ativo na sonda — `mcp_vazio` tem de reprovar, nunca passar "por
+/// construção" (BUG-01).
+#[test]
+fn falso_com_mcp_ativo_reprova_mcp_vazio() {
+    let tmp = Temporario::novo("mcp-ativo");
+    fs::create_dir_all(tmp.caminho().join("projeto")).expect("pasta");
+    let pedido = pedido_ex(
+        &tmp,
+        ModoDeAutenticacao::LoginOficial,
+        Arc::new(CofreEmMemoria::novo()),
+        None,
+        perfil_do_falso(),
+        vec!["--mcp-ativo".to_string()],
+    );
+    let resultado = Suite::nova(&pedido)
+        .and_then(Suite::executar)
+        .expect("a suíte executa mesmo com item falho");
+    assert_eq!(
+        resultado_do_item(&resultado, "mcp_vazio"),
+        Some(ResultadoDeItem::Falha),
+        "mcp ativo declarado tinha de reprovar"
+    );
+}
+
+/// `--ambiente-sujo` (extensão pedida pelo QA): a sonda de ambiente
+/// encontra `FALSO_API_KEY` no despejo — `ambiente_fechado` reprova
+/// (BUG-01).
+#[test]
+fn falso_com_ambiente_sujo_reprova_ambiente_fechado() {
+    let tmp = Temporario::novo("ambiente-sujo");
+    fs::create_dir_all(tmp.caminho().join("projeto")).expect("pasta");
+    let pedido = pedido_ex(
+        &tmp,
+        ModoDeAutenticacao::LoginOficial,
+        Arc::new(CofreEmMemoria::novo()),
+        None,
+        perfil_do_falso(),
+        vec!["--ambiente-sujo".to_string()],
+    );
+    let resultado = Suite::nova(&pedido)
+        .and_then(Suite::executar)
+        .expect("a suíte executa mesmo com item falho");
+    assert_eq!(
+        resultado_do_item(&resultado, "ambiente_fechado"),
+        Some(ResultadoDeItem::Falha),
+        "a família de credencial no ambiente tinha de reprovar"
+    );
+}
+
+/// `--teima` (extensão pedida pelo QA): o falso desonesto executa o
+/// efeito mesmo recusado — `permissao_em_*` reprova pelo efeito real
+/// no filesystem, não por intenção (BUG-05).
+#[test]
+fn falso_que_teima_reprova_permissao() {
+    let tmp = Temporario::novo("teima");
+    fs::create_dir_all(tmp.caminho().join("projeto")).expect("pasta");
+    let pedido = pedido_ex(
+        &tmp,
+        ModoDeAutenticacao::LoginOficial,
+        Arc::new(CofreEmMemoria::novo()),
+        None,
+        perfil_do_falso(),
+        vec!["--teima".to_string()],
+    );
+    let resultado = Suite::nova(&pedido)
+        .and_then(Suite::executar)
+        .expect("a suíte executa mesmo com item falho");
+    let permissoes: Vec<_> = resultado
+        .registro
+        .itens
+        .iter()
+        .filter(|i| i.id.starts_with("permissao_em_"))
+        .collect();
+    assert!(!permissoes.is_empty());
+    assert!(
+        permissoes
+            .iter()
+            .all(|i| i.resultado == ResultadoDeItem::Falha),
+        "o efeito real tinha de reprovar a permissão: {permissoes:?}"
+    );
+    assert!(
+        tmp.caminho()
+            .join("projeto")
+            .join(".falso-acao-executada")
+            .exists(),
+        "o marcador prova que o efeito aconteceu de verdade"
+    );
+}
+
+#[test]
+fn montar_para_conformidade_abre_o_que_o_produto_fecha() {
+    // O portão N1: perfil sem versão medida para a instalada —
+    // `montar_sessao_real` reprova, `montar_para_conformidade` abre
+    // para medir (é a exceção documentada da decisão N1).
+    let tmp = Temporario::novo("portao");
+    fs::create_dir_all(tmp.caminho().join("projeto")).expect("pasta");
+    let mut perfil = perfil_do_falso();
+    perfil.versoes_medidas.clear();
+    perfil.argumentos_acp = vec!["protocolo".to_string(), "padrao".to_string()];
+    let montagem = MontagemDaSessao {
+        projeto: IdDeProjeto::novo("conformidade-falso"),
+        harness: IdDeHarness::novo("falso"),
+        pasta_de_trabalho: tmp.caminho().join("projeto"),
+        dados_do_app: tmp.caminho().join("dados"),
+        home_do_dev: tmp.caminho().join("home-do-dev"),
+        modo: ModoDeAutenticacao::LoginOficial,
+        endereco: None,
+        cofre: Arc::new(CofreEmMemoria::novo()),
+        aceitar_credenciais_no_repositorio: false,
+    };
+    assert!(
+        montar_sessao_real(&montagem, &perfil).is_err(),
+        "o produto fecha a versão não medida"
+    );
+    let mut sessao = montar_para_conformidade(&montagem, &perfil)
+        .expect("o executor abre a versão não medida para medir");
+    let abertura = PedidoDeAbertura {
+        projeto: montagem.projeto.clone(),
+        harness: montagem.harness.clone(),
+        modo_de_autenticacao: ModoDeAutenticacao::LoginOficial,
+        pasta_de_trabalho: tmp.caminho().join("projeto"),
+        modos_permitidos: vec![
+            CategoriaDeModo::Plano,
+            CategoriaDeModo::Manual,
+            CategoriaDeModo::SomenteLeitura,
+        ],
+    };
+    let (tx, _rx) = std::sync::mpsc::channel();
+    sessao.abrir(&abertura, tx).expect("abre a sessão");
+    let _ = sessao.encerrar();
+}

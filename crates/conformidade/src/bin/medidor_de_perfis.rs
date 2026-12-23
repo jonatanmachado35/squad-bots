@@ -1,6 +1,14 @@
-//! `medidor_de_perfis` — ferramenta de medição da SD-07, só para
-//! desenvolvimento. **Nunca** entra no produto: `squad_apoio_testes` é
+//! `medidor_de_perfis` — o roteiro de medição do CA56 (SD-10), só para
+//! desenvolvimento. **Nunca** entra no produto: `squad_conformidade` é
 //! vetado como dependência do `app` (conferido por busca na revisão).
+//!
+//! Morava em `squad_apoio_testes` na SD-07 por falta de casa própria;
+//! na SD-10 veio para o crate da conformidade, que é o dono de medir.
+//!
+//! O1 da SD-10: um comando medido que termina com código de falha faz o
+//! binário **sair com falha** — uma medição quebrada não é medição e o
+//! chamador precisa saber, em vez de ler um relatório de sucesso sobre
+//! um filho que morreu.
 //!
 //! Roda o comando ACP de um perfil real sob o Seatbelt em modo de
 //! medição e imprime, em stdout, as negações coletadas — nada é gravado
@@ -57,10 +65,12 @@ fn rodar(args: &[String]) -> Result<(), String> {
 
     // A fábrica de cada perfil já valida na construção e devolve
     // `Result` — um perfil embutido inválido falha aqui, fechado.
+    // O3 da SD-10: alias curtos aceitos além dos nomes do catálogo —
+    // quem mede repete o comando dezenas de vezes por sessão.
     let perfil: PerfilDeHarness = match nome.as_str() {
-        "claude" => claude_code::perfil_de_claude_code(),
-        "opencode" => opencode::perfil_de_opencode(),
-        "devin" => devin::perfil_de_devin(),
+        "claude" | "claude-code" | "cc" => claude_code::perfil_de_claude_code(),
+        "opencode" | "oc" => opencode::perfil_de_opencode(),
+        "devin" | "dv" => devin::perfil_de_devin(),
         _ => return Err(uso()),
     }
     .map_err(|e| format!("perfil embutido inválido: {e}"))?;
@@ -230,6 +240,13 @@ fn rodar(args: &[String]) -> Result<(), String> {
         );
     }
     println!("total={}", medida.negacoes.len());
+    // O1: o código de saída do filho medido manda no do medidor.
+    if !medida.saida.status.success() {
+        return Err(format!(
+            "o comando medido terminou com código {:?}",
+            medida.saida.status.code()
+        ));
+    }
     Ok(())
 }
 

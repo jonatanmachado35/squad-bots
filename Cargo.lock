@@ -3070,6 +3070,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "squad_conformidade"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "squad_adapters",
+ "squad_apoio_testes",
+ "squad_core",
+ "toml",
+]
+
+[[package]]
 name = "squad_core"
 version = "0.1.0"
 

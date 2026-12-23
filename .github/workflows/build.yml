@@ -287,6 +287,18 @@ jobs:
       - name: cargo test
         run: cargo test --workspace --locked --no-fail-fast
 
+      # Portão N1 da prova de conformidade (decisão
+      # `2026-12-23-prova-de-conformidade-na-abertura.md`): cada
+      # `VersaoMedida` dos perfis do catálogo exige o registro completo
+      # em `docs/conformidade/<harness>/<versao>.md`. O passo só lê
+      # arquivos — roda igual nos três sistemas, e o estado "nenhuma
+      # versão medida" sai limpo (fail-closed é a exigência de abertura,
+      # não desta listagem). O mesmo passo existe no `scripts/portao.sh`.
+      - name: Registros de conformidade (portão N1)
+        shell: bash
+        run: cargo run --locked -p squad_conformidade --bin conformidade -- \
+          --conferir-registros --raiz .
+
       # CA27 e decisão 006: o produto é proprietário e não pode distribuir
       # código GPL nem AGPL. Bloqueante. O relatório sai como artefato para
       # que a causa da reprovação seja legível sem reabrir o log inteiro.

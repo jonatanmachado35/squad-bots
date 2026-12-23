@@ -75,44 +75,52 @@ Situação em 2026-12-23:
   como enum fechado que torna chave sem máscara não-representável, fail-closed simétrico,
   detecção do CA42 com valores só em memória, varredura sentinela do CA60 nos dois
   mecanismos, preparação do adaptador do Claude Code (T-14) com lock fixo em `recursos/`
-  e teste de licenças, PR 16) e SD-07 (PR desta tarefa): perfis reais dos três harnesses
-  como dado medido — `PerfilDeHarness` completo (16 itens, modos por versão), localização
-  de binários, versão conferida dentro do sandbox sem rede com `agentInfo.version` no
-  initialize (CA61), preparação obrigatória com hash (CA58), adaptador "não suportado"
-  fora do macOS (CA63), medição real dos caminhos e `mach-lookup` mínimos na máquina do
-  dono, e nenhum destino de telemetria (statsig medido e removido — CA25). Os três perfis
-  nascem com `versoes_medidas` vazia: **tudo indisponível por desenho até a SD-10**
-  produzir os registros de conformidade. Decisão do dono registrada em memória: o
-  `network-bind`/`network-inbound` loopback amplo do OpenCode é aceito
-  (`decisions/2026-12-23-opencode-inbound-loopback-aceito.md`).
-  **Pontos de atenção:** `conferencias_stub_da_sd06()` continua provisória e NÃO foi
-  apagada nesta tarefa — a fábrica de sessão que compõe as conferências reais é da SD-10
-  (executor de conformidade abre sessão real); se a stub chegar à SD-10, o CA43 morre.
-  Critérios que a SD-10 herda: o modo de medição migra do binário dev-only
-  `medidor_de_perfis` para o `squad_conformidade` (não vira segundo executor permanente);
-  compor a entrega da credencial por `em_ambiente_e_cliente()`; as funções de montagem
-  desta tarefa (`localizar_binario` → `conferir_versao` → `preparacao` → `abrir`) são
-  peças órfãs até a fábrica existir. Follow-ups registrados na PR da SD-07: exit status
-  do comando de versão ignorado, `$schema` não medido no `opencode.json`, assert de morte
-  do filho no teste do `agentInfo`, aliases curtos de opções proibidas não medidos.
-- **Próximas, sem tela:** SD-10 (conformidade; depende da SD-07 e da SD-08, ambas
-  mergeadas — **liberada**, mas a decisão N1 do dono segue pendente e afeta o catálogo).
-  Depois SD-11 e SD-14, na ordem de dependência da seção 10 do TSR.
+  e teste de licenças, PR 16), SD-07 (perfis reais dos três harnesses como dado medido —
+  `PerfilDeHarness` completo (16 itens, modos por versão), localização de binários, versão
+  conferida dentro do sandbox sem rede com `agentInfo.version` no initialize (CA61),
+  preparação obrigatória com hash (CA58), adaptador "não suportado" fora do macOS (CA63),
+  medição real dos caminhos e `mach-lookup` mínimos na máquina do dono, e nenhum destino
+  de telemetria (statsig medido e removido — CA25); os três perfis nascem com
+  `versoes_medidas` vazia, tudo indisponível por desenho até existir registro de
+  conformidade, PR 17; decisão do dono: o `network-bind`/`network-inbound` loopback amplo
+  do OpenCode é aceito — `decisions/2026-12-23-opencode-inbound-loopback-aceito.md`) e
+  SD-10 (PR desta tarefa): `squad_conformidade` — executor CLI da suíte de conformidade
+  (CA62) que o dono roda manualmente, com sondas reais (pedido de permissão observado e
+  concedido só ao comando controlado exato; sem evidência o item é inconclusivo, nunca
+  passa), gateway gravador de passagem (T-18) para a prova de conteúdo do CA53/CA60,
+  registros em `docs/conformidade/<harness>/<versão>.md` (T-16) e o portão N1 que reprova
+  versão listada sem registro completo; a fábrica real de sessão (`sessao_macos::montar`,
+  com `montar_para_conformidade` como exceção documentada da decisão
+  `2026-12-23-prova-de-conformidade-na-abertura`) compõe pela primeira vez o caminho
+  inteiro — e o `conferencias_stub_da_sd06()` morreu; o medidor migrou do apoio_testes
+  para o conformidade e os follow-ups da SD-07 estão encerrados. **Nota de fase:** esta
+  entrega é a maquinaria — as execuções reais com os harnesses do dono (que produzem os
+  primeiros registros e as primeiras versões medidas) são a fase seguinte, coordenada com
+  o dono presente. Ressalvas do tech-lead (follow-ups): R1 — `montar_para_conformidade` é
+  `pub` no crate que o app vai linkar, proteção hoje é documentação+revisão (na SD-12,
+  considerar feature ou `doc(hidden)`); R2 — registro sem marcador de versão de formato
+  (avaliar quando o formato evoluir); R3 — execução real exige conectividade na máquina.
+- **Próximas, sem tela:** as execuções reais de conformidade com o dono (Claude Code
+  endereço e chave em loopback e remoto, Devin login oficial, OpenCode com medição do
+  login, Claude Code login oficial para o CA59) e então SD-11 (roteiro do CA56 na máquina
+  do dono — a variante "OpenCode sem ask" mora no `squad_conformidade`). Depois SD-14.
 - **Bloqueadas:** SD-12 e SD-13 (interface), até existir o design das telas do sob demanda
   (pergunta 16 da spec 002); o `DESIGN.md` e a pasta `design/` são de outra sessão.
 - **Parada:** fatia 1 (devops vigilante), até o dono decidir onde a esteira-cobaia roda (spec
   001 v9.2).
 
 **Pendências do dono:**
-1. Decidir se o catálogo de fábrica, que hoje deixa todos os pares harness×modo como
-   indisponíveis e portanto não permite cadastrar nenhum projeto, deve liberar o cadastro e
-   deixar a prova (CA59, SD-10) para a abertura da sessão, antes da SD-07 e da SD-12 (achado N1
-   do tech-lead na revisão da SD-02).
-2. O portão local não cobre nenhum alvo fora do macOS, então a portabilidade por `cfg` só é
+1. O portão local não cobre nenhum alvo fora do macOS, então a portabilidade por `cfg` só é
    provada por simulação: copiar o workspace para fora do repositório, trocar `cfg(unix)` por
    `cfg(windows)` e rodar `cargo clippy --workspace --all-targets -- -D warnings` na cópia.
-3. Este clone é usado por mais de uma sessão de agent ao mesmo tempo, e o checkout de uma afeta
+2. Este clone é usado por mais de uma sessão de agent ao mesmo tempo, e o checkout de uma afeta
    as outras (houve um incidente de branch durante a SD-02): usar worktree por tarefa.
+
+**Decisões do dono registradas na memória (não são mais pendências):** a prova de conformidade
+(CA59) é exigida na abertura da sessão, não no cadastro — o cadastro libera e o executor de
+conformidade fica fora do portão, porque a função dele é abrir sessão com harness ainda não
+provado (`decisions/2026-12-23-prova-de-conformidade-na-abertura.md`).
+
 
 **Fluxo de cada tarefa:** uma branch a partir da `dev` com o identificador no nome
 (`feat/SD-02-...`), o agent de código implementa contra os critérios do TSR, outro agent revisa

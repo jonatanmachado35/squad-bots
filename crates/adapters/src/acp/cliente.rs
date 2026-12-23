@@ -23,9 +23,9 @@ use serde_json::{Value, json};
 use squad_core::projeto::ModoDeAutenticacao;
 use squad_core::segredo::Segredo;
 use squad_core::sessao::{
-    CategoriaDeModo, Conferencia, DecisaoDoPedido, ErroDeSessao, EstadoDeFerramenta,
-    EventoDaSessao, FimDeTurno, IdDeFerramenta, IdDePedido, OrigemDaFalha, PedidoDeAbertura,
-    RelatorioDeEncerramento, ResultadoDeConferencia, SessaoDeAgent,
+    CategoriaDeModo, DecisaoDoPedido, ErroDeSessao, EstadoDeFerramenta, EventoDaSessao, FimDeTurno,
+    IdDeFerramenta, IdDePedido, OrigemDaFalha, PedidoDeAbertura, RelatorioDeEncerramento,
+    ResultadoDeConferencia, SessaoDeAgent,
 };
 
 use crate::harness::perfil::{AprovacaoDePlano, ConfirmacaoDeModo, PerfilDeHarness};
@@ -470,6 +470,10 @@ pub struct ClienteAcp {
     sessao_id: Option<String>,
     proximo_id: AtomicU64,
     stderr: Arc<Mutex<AnelDeBytes>>,
+    /// As conferências executadas por quem montou a sessão (ver
+    /// `conferir`). Vazia até `com_conferencias` — e a lista vazia é
+    /// reprovação na consolidação do controlador, por construção.
+    conferencias: Vec<ResultadoDeConferencia>,
 }
 
 impl ClienteAcp {
@@ -522,7 +526,29 @@ impl ClienteAcp {
             stderr: Arc::new(Mutex::new(AnelDeBytes::novo(
                 super::transporte::CAPACIDADE_DO_STDERR,
             ))),
+            conferencias: Vec::new(),
         }
+    }
+
+    /// Registra as conferências de abertura já executadas por quem montou
+    /// a sessão (a fábrica `sessao_macos` no produto; os testes de
+    /// protocolo injetam aprovadas próprias). É a lista que `conferir`
+    /// devolve ao controlador.
+    #[must_use]
+    pub fn com_conferencias(mut self, conferencias: Vec<ResultadoDeConferencia>) -> Self {
+        self.conferencias = conferencias;
+        self
+    }
+
+    /// O `stderr` bruto capturado do harness, sem máscara.
+    ///
+    /// **Uso exclusivo do executor de conformidade** (CA60/CA33): é o
+    /// artefato que a suíte varre procurando a sentinela — mascarado, o
+    /// teste provaria só o filtro, não a ausência real. Nunca é
+    /// persistido nem exposto ao dev (esse vê `stderr_filtrado`).
+    #[must_use]
+    pub fn stderr_bruto(&self) -> String {
+        travar(&self.stderr).texto()
     }
 
     /// O `stderr` capturado, filtrado de segredos (TSR 7.1). Some com a
@@ -684,42 +710,25 @@ impl ClienteAcp {
     }
 }
 
-/// **STUB DA SD-06 — remover quando a fábrica de sessão existir.**
-///
-/// Aprova artificialmente as oito conferências de abertura (menos
-/// `SessaoUnica`, que é sempre do controlador) só para o protocolo ser
-/// exercido de ponta a ponta nesta tarefa. Nenhuma conferência real é
-/// executada aqui. Se isto chegar à fábrica de sessão (SD-07+), o CA43
-/// morre: a montagem real está em `processo::conferencia`, `projeto`,
-/// `proxy` e `git_local`. O nome propositalmente carrega `sd06` para o
-/// stub aparecer em qualquer busca na revisão da SD-07.
-fn conferencias_stub_da_sd06() -> Vec<ResultadoDeConferencia> {
-    Conferencia::TODAS
-        .iter()
-        .filter(|c| **c != Conferencia::SessaoUnica)
-        .map(|c| ResultadoDeConferencia::aprovada(*c))
-        .collect()
-}
-
 impl SessaoDeAgent for ClienteAcp {
-    /// As conferências de abertura que **este** adaptador executa.
+    /// As conferências de abertura **registradas por quem montou** este
+    /// cliente.
     ///
-    /// O cliente ACP não tem o que conferir sem subir processo: as nove
-    /// conferências da spec 3.1 pertencem a peças da montagem da sessão
-    /// (sistema, binário e versão, ambiente, pasta, preparação, proxy e
-    /// credencial no repositório — `processo::conferencia`, `projeto`,
-    /// `proxy`, `git_local`), compostas na fábrica de sessão das tarefas
-    /// seguintes (SD-07 em diante). Enquanto a fábrica não existe, o
-    /// cliente devolve as oito aprovadas para o protocolo ser exercido
-    /// de ponta a ponta; a conferência 9 (`SessaoUnica`) é sempre do
-    /// controlador.
+    /// O cliente ACP, sozinho, não tem o que conferir sem subir processo:
+    /// as oito conferências do adaptador pertencem à montagem da sessão
+    /// (sistema, binário e versão, autenticação, ambiente, pasta,
+    /// preparação, proxy e credencial no repositório), que vive em
+    /// `sessao_macos` e acontece **antes** de o cliente existir — é ela
+    /// quem injeta a lista aqui por [`ClienteAcp::com_conferencias`]. A
+    /// nona (`SessaoUnica`) é sempre do controlador.
     ///
-    /// **PROVISÓRIO DA SD-06 — NÃO levar para a fábrica de sessão.**
-    /// Devolver conferências aprovadas sem executá-las esvazia o CA43:
-    /// a fábrica (SD-07+) tem de compor as conferências reais, e esta
-    /// implementação sai junto (ver `conferencias_stub_da_sd06`).
+    /// Fora da montagem (os testes de protocolo do `squad_apoio_testes`,
+    /// que injetam lançador e lista próprios), o cliente devolve o que
+    /// recebeu — uma lista vazia reprova tudo no controlador
+    /// (`MOTIVO_NAO_EXECUTADA`), o que mantém o fail-closed por
+    /// construção.
     fn conferir(&self, _pedido: &PedidoDeAbertura) -> Vec<ResultadoDeConferencia> {
-        conferencias_stub_da_sd06()
+        self.conferencias.clone()
     }
 
     fn abrir(
