@@ -91,12 +91,20 @@ const LINKS_DA_RAIZ: &[&str] = &["/var", "/etc", "/tmp"];
 pub enum RedeDoPerfil {
     /// Login oficial e endereço remoto: só `localhost` na porta do proxy.
     SoProxy { porta: u16 },
-    /// Perfil do OpenCode: porta do proxy e `localhost` em qualquer porta
-    /// (limite declarado, pergunta 8 da spec).
+    /// Perfil do OpenCode: porta do proxy e `localhost` em qualquer
+    /// porta, **nos dois sentidos** — o `opencode acp` levanta um
+    /// servidor HTTP próprio em loopback e conversa com ele por TCP
+    /// (`network-bind` + `network-inbound` medidos na SD-07; o limite
+    /// declarado é o da pergunta 8 da spec).
     ProxyMaisLoopbackAmplo { porta: u16 },
     /// Endereço e chave em loopback: só `localhost` na porta cadastrada,
     /// sem proxy.
     Loopback { porta: u16 },
+    /// Nenhuma rede: nenhuma linha `allow network-*` é emitida (o
+    /// `(deny default)` já nega tudo). É o perfil dos comandos auxiliares
+    /// do TSR 7.5 — comando de versão e de estado de login, que rodam
+    /// "sob perfil sem rede".
+    SemRede,
 }
 
 /// Diretórios do repositório, como lidos pelo app com
@@ -404,16 +412,18 @@ fn padrao_para_regex(padrao: &str) -> Result<String, ErroDoPerfil> {
     Ok(saida)
 }
 
-fn validar_porta(rede: RedeDoPerfil) -> Result<u16, ErroDoPerfil> {
+/// A porta liberada na camada 7, ou `None` no modo [`RedeDoPerfil::SemRede`].
+fn validar_porta(rede: RedeDoPerfil) -> Result<Option<u16>, ErroDoPerfil> {
     let porta = match rede {
         RedeDoPerfil::SoProxy { porta }
         | RedeDoPerfil::ProxyMaisLoopbackAmplo { porta }
         | RedeDoPerfil::Loopback { porta } => porta,
+        RedeDoPerfil::SemRede => return Ok(None),
     };
     if porta == 0 {
         return Err(ErroDoPerfil::PortaInvalida);
     }
-    Ok(porta)
+    Ok(Some(porta))
 }
 
 fn validar_servico_mach(nome: &str) -> Result<(), ErroDoPerfil> {
@@ -467,7 +477,7 @@ struct Validada {
     sensiveis: Vec<String>,
     dados: String,
     segredo_regex: Vec<String>,
-    porta: u16,
+    porta: Option<u16>,
 }
 
 fn validar(entrada: &EntradaDoPerfil) -> Result<Validada, ErroDoPerfil> {
@@ -684,12 +694,19 @@ pub fn gerar(entrada: &EntradaDoPerfil) -> Result<PerfilGerado, ErroDoPerfil> {
     // garantem que uma liberação futura de `mach-lookup` não as reabra.
     l.push("(deny appleevent-send)".to_string());
     l.push("(deny lsopen)".to_string());
-    l.push(format!(
-        "(allow network-outbound (remote tcp \"localhost:{}\"))",
-        v.porta
-    ));
+    // `SemRede` não emite nenhuma liberação de rede: o `(deny default)`
+    // da camada 1 já nega todas as operações.
+    if let Some(porta) = v.porta {
+        l.push(format!(
+            "(allow network-outbound (remote tcp \"localhost:{porta}\"))"
+        ));
+    }
     if matches!(entrada.rede, RedeDoPerfil::ProxyMaisLoopbackAmplo { .. }) {
         l.push("(allow network-outbound (remote tcp \"localhost:*\"))".to_string());
+        // Medido na SD-07: o servidor ACP do OpenCode ouve em loopback
+        // (`network-bind local:*:0` negado sem isto).
+        l.push("(allow network-bind (local tcp \"localhost:*\"))".to_string());
+        l.push("(allow network-inbound (local tcp \"localhost:*\"))".to_string());
     }
 
     let mut texto = l.join("\n");
@@ -988,6 +1005,19 @@ mod testes {
     }
 
     #[test]
+    fn modo_sem_rede_nao_emite_nenhuma_liberacao_de_rede() {
+        // TSR 7.5: comando de versão e de estado de login rodam "sob
+        // perfil sem rede" — nem loopback é aberto.
+        let mut e = entrada();
+        e.rede = RedeDoPerfil::SemRede;
+        let t = texto(&e);
+        assert!(!t.contains("allow network"), "{t}");
+        let c7 = camada(&t, 7);
+        assert!(c7.contains("(deny appleevent-send)"));
+        assert!(c7.contains("(deny lsopen)"));
+    }
+
+    #[test]
     fn modo_loopback_libera_so_a_porta_cadastrada() {
         let mut e = entrada();
         e.rede = RedeDoPerfil::Loopback { porta: 8080 };
@@ -1044,8 +1074,16 @@ mod testes {
                     assert!(!t.contains("(remote ip"), "{t}");
                     assert!(!t.contains("(allow appleevent"), "{t}");
                     assert!(!t.contains("(allow lsopen"), "{t}");
-                    assert!(!t.contains("network-bind"), "{t}");
-                    assert!(!t.contains("network-inbound"), "{t}");
+                    // `network-bind`/`network-inbound` só no loopback amplo
+                    // do OpenCode (medido na SD-07: o servidor ACP dele
+                    // ouve em localhost), e só para localhost.
+                    if rede != (RedeDoPerfil::ProxyMaisLoopbackAmplo { porta: 18443 }) {
+                        assert!(!t.contains("network-bind"), "{t}");
+                        assert!(!t.contains("network-inbound"), "{t}");
+                    }
+                    for linha in t.lines().filter(|l| l.contains("(local ")) {
+                        assert!(linha.contains("\"localhost:"), "{linha}");
+                    }
                     // Nenhum IP literal em regra de rede: só `localhost`.
                     for linha in t.lines().filter(|l| l.contains("(remote ")) {
                         assert!(linha.contains("\"localhost:"), "{linha}");

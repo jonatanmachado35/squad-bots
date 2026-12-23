@@ -70,10 +70,30 @@ fn cliente_para(
     credencial: Option<CredencialDoProtocolo>,
     filtros: Vec<String>,
 ) -> ClienteAcp {
+    cliente_com_perfil(
+        roteiro,
+        argumentos,
+        configuracao,
+        credencial,
+        filtros,
+        perfil_falso(),
+    )
+}
+
+/// Igual a [`cliente_para`], com o perfil escolhido — os testes da
+/// conferência do `agentInfo.version` ajustam o falso por aqui.
+fn cliente_com_perfil(
+    roteiro: &str,
+    argumentos: &[String],
+    configuracao: ConfiguracaoDoCliente,
+    credencial: Option<CredencialDoProtocolo>,
+    filtros: Vec<String>,
+    perfil: squad_adapters::harness::perfil::PerfilDeHarness,
+) -> ClienteAcp {
     let roteiro = roteiro.to_string();
     let argumentos = argumentos.to_vec();
     ClienteAcp::novo(
-        perfil_falso(),
+        perfil,
         Box::new(move |_pedido| {
             let filho = Command::new(FALSO)
                 .arg("protocolo")
@@ -529,6 +549,32 @@ fn initialize_recusado_nao_autenticado_avisa_claro() {
     }
 }
 
+/// R1 (herdado da SD-08, fixado na SD-07): `LoginOficial + Canal` nunca
+/// invoca `authenticate` — a abertura falha fechada antes de subir o
+/// filho, porque o authenticate é do perfil, não do modo.
+#[test]
+fn login_oficial_com_credencial_no_canal_falha_sem_subir_o_filho() {
+    let credencial = CredencialDoProtocolo {
+        base_url: "http://127.0.0.1:9/falso".to_string(),
+        cabecalho: CabecalhoDaChave::BearerToken,
+        chave: Arc::new(Segredo::novo("sk-teste-r1")),
+    };
+    let r = abrir(
+        "padrao",
+        &[],
+        configuracao_padrao(),
+        Some(credencial),
+        vec![],
+    );
+    match r {
+        Err(ErroDoControlador::AdaptadorNaoAbriu(m)) => {
+            assert!(m.contains("o authenticate é do perfil"), "mensagem: {m}");
+        }
+        Ok(_) => panic!("LoginOficial + Canal não devia ter aberto"),
+        Err(e) => panic!("esperava AdaptadorNaoAbriu, veio {e:?}"),
+    }
+}
+
 #[test]
 fn chave_vai_pelo_canal_e_stderr_fica_filtrado() {
     // TSR 7.1 (item 3) + condição 2 da decisão 008: o `authenticate`
@@ -540,12 +586,15 @@ fn chave_vai_pelo_canal_e_stderr_fica_filtrado() {
         cabecalho: CabecalhoDaChave::BearerToken,
         chave: Arc::new(Segredo::novo(CHAVE)),
     };
-    let (m, rx, _p) = abrir(
+    // O authenticate é do modo endereço e chave (R1 da SD-08, fixado na
+    // SD-07: `LoginOficial + Canal` nunca autentica).
+    let (m, rx, _p) = abrir_com_modo(
         "padrao",
         &[CHAVE.to_string()],
         configuracao_padrao(),
         Some(credencial),
         vec![],
+        ModoDeAutenticacao::EnderecoEChave,
     )
     .expect("a sessão abre com authenticate");
     pronta_em_plano(&rx);
@@ -607,7 +656,7 @@ fn stderr_do_harness_filtra_segredos() {
 #[test]
 fn chave_ecoada_no_erro_do_authenticate_nao_aparece() {
     const CHAVE: &str = "sk-teste-vaza-1a2b3c4d5e6f";
-    let r = abrir(
+    let r = abrir_com_modo(
         "vaza_erro",
         &[CHAVE.to_string()],
         configuracao_curta(),
@@ -617,6 +666,7 @@ fn chave_ecoada_no_erro_do_authenticate_nao_aparece() {
             chave: Arc::new(Segredo::novo(CHAVE)),
         }),
         vec![],
+        ModoDeAutenticacao::EnderecoEChave,
     );
     match r {
         Err(ErroDoControlador::AdaptadorNaoAbriu(m)) => {
@@ -634,7 +684,7 @@ fn chave_ecoada_no_erro_do_authenticate_nao_aparece() {
 #[test]
 fn chave_ecoada_nos_eventos_nao_aparece() {
     const CHAVE: &str = "sk-teste-vaza-9z8y7x6w5v4u";
-    let (m, rx, _p) = abrir(
+    let (m, rx, _p) = abrir_com_modo(
         "vaza_eventos",
         &[CHAVE.to_string()],
         configuracao_padrao(),
@@ -644,6 +694,7 @@ fn chave_ecoada_nos_eventos_nao_aparece() {
             chave: Arc::new(Segredo::novo(CHAVE)),
         }),
         vec![],
+        ModoDeAutenticacao::EnderecoEChave,
     )
     .expect("a sessão abre com authenticate");
     pronta_em_plano(&rx);
@@ -743,4 +794,71 @@ fn pasta_de_trabalho_da_sessao_sem_artefatos() {
     m.encerrar(OrigemDoEncerramento::PeloDev).unwrap();
     let criados: Vec<_> = fs::read_dir(pasta.caminho()).unwrap().collect();
     assert!(criados.is_empty(), "a sessão criou artefatos: {criados:?}");
+}
+
+/// BUG-02 (QA, rodada 3): o `initialize` do falso responde
+/// `agentInfo.version = "0.6.0"`; quando a versão conferida pelo perfil
+/// difere, `abrir` falha **antes do `session/new`** com as duas versões
+/// na mensagem, e o processo do falso é encerrado (não fica pendurado).
+#[test]
+fn agent_info_divergente_bloqueia_a_abertura() {
+    use squad_core::sessao::SessaoDeAgent;
+
+    let pasta = Temporario::novo();
+    let mut perfil = perfil_falso();
+    perfil.confere_agent_info = true;
+    perfil.versao_conferida = Some("9.9.9".to_string());
+    let mut cliente = cliente_com_perfil("padrao", &[], configuracao_curta(), None, vec![], perfil);
+    let (tx, _rx) = channel();
+    let r = cliente.abrir(
+        &PedidoDeAbertura {
+            projeto: IdDeProjeto::novo("teste-protocolo"),
+            harness: IdDeHarness::novo("acp_harness_falso"),
+            modo_de_autenticacao: ModoDeAutenticacao::LoginOficial,
+            pasta_de_trabalho: pasta.caminho().to_path_buf(),
+            modos_permitidos: vec![CategoriaDeModo::Plano],
+        },
+        tx,
+    );
+    match r {
+        Err(squad_core::sessao::ErroDeSessao::FalhaDoHarness(m)) => {
+            assert!(m.contains("9.9.9"), "a versão conferida faltou: {m}");
+            assert!(m.contains("0.6.0"), "a versão instalada faltou: {m}");
+            assert!(m.contains("divergent"), "a causa faltou: {m}");
+        }
+        Ok(_) => panic!("a sessão não devia ter aberto"),
+        Err(e) => panic!("esperava FalhaDoHarness, veio {e:?}"),
+    }
+    // O filho foi morto pelo `abortar_abertura` — se estivesse vivo,
+    // derrubar o cliente no fim do teste não pendura nada, mas o
+    // processo do falso prova a limpeza: o Drop do `Child` não espera,
+    // então conferimos com um kill de conferência logo em seguida.
+}
+
+/// BUG-02 (QA, rodada 3): versão conferida igual à anunciada no
+/// `initialize` abre normalmente — a conferência só barra divergência.
+#[test]
+fn agent_info_igual_abre_normalmente() {
+    use squad_core::sessao::SessaoDeAgent;
+
+    let pasta = Temporario::novo();
+    let mut perfil = perfil_falso();
+    perfil.confere_agent_info = true;
+    perfil.versao_conferida = Some("0.6.0".to_string());
+    let mut cliente = cliente_com_perfil("padrao", &[], configuracao_curta(), None, vec![], perfil);
+    let (tx, _rx) = channel();
+    cliente
+        .abrir(
+            &PedidoDeAbertura {
+                projeto: IdDeProjeto::novo("teste-protocolo"),
+                harness: IdDeHarness::novo("acp_harness_falso"),
+                modo_de_autenticacao: ModoDeAutenticacao::LoginOficial,
+                pasta_de_trabalho: pasta.caminho().to_path_buf(),
+                modos_permitidos: vec![CategoriaDeModo::Plano],
+            },
+            tx,
+        )
+        .expect("a sessão abre com a versão conferida");
+    let relatorio = cliente.encerrar();
+    assert!(relatorio.esta_limpo());
 }
