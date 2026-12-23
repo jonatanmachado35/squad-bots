@@ -23,10 +23,16 @@
 //!   dia local persistida entre reinícios (CA64, CA35).
 //! - [`relogio`]: relógio do sistema (SD-09): dia local e monotônico para
 //!   a porta `Relogio` do domínio.
+//! - [`harness`]: o ponto de variação entre os agents de código (SD-06):
+//!   `PerfilDeHarness`, o que muda de um para outro como dado.
+//! - [`acp`]: cliente ACP genérico (SD-06): JSON-RPC 2.0 sobre stdio do
+//!   processo do harness, uma mensagem por linha, threads dedicadas.
 
+pub mod acp;
 pub mod armazenamento;
 pub mod catalogo;
 pub mod git_local;
+pub mod harness;
 pub mod isolamento;
 pub mod processo;
 pub mod projeto;

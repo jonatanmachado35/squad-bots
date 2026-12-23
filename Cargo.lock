@@ -2934,6 +2934,7 @@ dependencies = [
  "libc",
  "rusqlite",
  "serde",
+ "serde_json",
  "squad_core",
  "time",
  "toml",
@@ -2944,6 +2945,7 @@ name = "squad_apoio_testes"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "serde_json",
  "squad_adapters",
  "squad_core",
 ]

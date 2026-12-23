@@ -414,3 +414,31 @@ fn sem_remoto_e_sem_repositorio_devolvem_vazio_mas_falha_real_fecha() {
         "{erro}"
     );
 }
+
+// --- SD-06: composição FilhoRastreado ---------------------------------
+
+#[test]
+#[cfg(target_os = "macos")]
+fn filho_rastreado_entrega_canais_e_encerra_sem_residuo() {
+    // A composição que a fábrica de sessão usa (SD-06): ProcessoDoHarness
+    // + rastreio de descendentes + encerramento na ordem do TSR 7.5
+    // (CA50), atrás do trait `FilhoDoHarness`.
+    use squad_adapters::acp::filho::{FilhoDoHarness, FilhoRastreado};
+
+    let t = Temporario::novo();
+    let mut comando = Command::new(FALSO);
+    comando.arg("dormir").arg("300");
+    let processo =
+        ProcessoDoHarness::iniciar(&mut comando, &[], t.caminho()).expect("lançar o falso");
+    let mut filho = FilhoRastreado::novo(processo);
+
+    let canais = filho.canais().expect("os três canais abrem");
+    drop(canais); // o transporte não é o que está em teste aqui
+
+    let relatorio = filho.encerrar();
+    assert!(
+        relatorio.esta_limpo(),
+        "restaram processos: {:?}",
+        relatorio.processos_restantes
+    );
+}

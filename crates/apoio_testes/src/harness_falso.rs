@@ -259,6 +259,7 @@ pub fn executar(argumentos: &[String]) -> Result<(), ErroDoFalso> {
             dormir(s);
             Ok(())
         }
+        "protocolo" => crate::protocolo_falso::executar(resto),
         outra => Err(ErroDoFalso::Uso(format!("operação desconhecida: {outra}"))),
     }
 }

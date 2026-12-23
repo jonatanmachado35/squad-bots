@@ -24,6 +24,7 @@ time = { version = "0.3", features = ["local-offset"] }
 # exige compilar nos três sistemas. Licença conferida com `cargo deny`.
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0"
 squad_core = { path = "../core" }
 toml = "1.2.3"
 

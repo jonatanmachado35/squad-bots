@@ -34,15 +34,17 @@ path = "src/bin/sonda_isolamento.rs"
 name = "acp_harness_falso"
 path = "src/bin/acp_harness_falso.rs"
 
+# O `protocolo_falso` (SD-06) fala JSON-RPC por linha e o `perfil_falso`
+# é um `PerfilDeHarness` de `squad_adapters`.
+[dependencies]
+serde_json = "1.0"
+squad_adapters = { path = "../adapters" }
+squad_core = { path = "../core", features = ["falsos"] }
+
 # `setsid`/`fork`/`execl` do acp_harness_falso (só unix; a peça do produto
 # é macOS nesta fatia).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-# Os testes de integração usam o gerador e a execução do Seatbelt.
-[dev-dependencies]
-squad_adapters = { path = "../adapters" }
-squad_core = { path = "../core" }
 
 # Herda `[workspace.lints.clippy]` da raiz: vale também para os binários de
 # apoio de teste (achado N7 da fatia 1).
