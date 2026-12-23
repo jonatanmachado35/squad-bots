@@ -38,6 +38,11 @@ use super::perfil::{
 /// cobre nesta máquina: o CA58 confere hash do arquivo, então a forma
 /// errada passaria na conferência e deixaria o `build` sem `ask` —
 /// a forma medida é a única aceitável (BUG-03 do QA).
+///
+/// `"$schema"` medido na SD-10 (binário instalado 2.3.0): `opencode acp`
+/// inicializa o protocolo sem erro com o arquivo fixo — a chave é dica
+/// de JSON Schema para editor, não campo funcional; removê-la mudaria o
+/// hash medido sem ganho. Fica.
 pub const CONTEUDO_DO_OPENCODE_JSON: &str = concat!(
     "{\n",
     "  \"$schema\": \"https://opencode.ai/config.json\",\n",

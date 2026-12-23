@@ -56,6 +56,17 @@ pub fn ler_versao_instalada(
             .map_err(|e| ErroDeSessao::FalhaDoHarness(format!("versão: {e}")))?;
             let saida =
                 executar_comando_sem_rede(perfil, &programa, &comando.argumentos, dados_do_app)?;
+            // O1 da SD-10: um comando de versão que falha não é versão —
+            // o código de saída entra na conferência antes do parsing, e
+            // a falha fecha na direção segura (nunca "versão 0.0").
+            if !saida.status.success() {
+                let stderr = String::from_utf8_lossy(&saida.stderr);
+                return Err(ErroDeSessao::FalhaDoHarness(format!(
+                    "o comando de versão terminou com código {:?}: {}",
+                    saida.status.code(),
+                    stderr.lines().next().unwrap_or_default()
+                )));
+            }
             let texto = String::from_utf8_lossy(&saida.stdout);
             extrair_versao(&texto).ok_or_else(|| {
                 ErroDeSessao::FalhaDoHarness(format!(
@@ -86,31 +97,57 @@ pub fn ler_versao_instalada(
     }
 }
 
-/// Diretório de trabalho efêmero da conferência: dentro do temporário
-/// do sistema, apagado no fim. O perfil gerado o libera para leitura e
-/// escrita (é a "pasta" do comando) e nega todo o resto, inclusive a
-/// pasta de dados do app e toda rede.
+/// Guarda do diretório efêmero da conferência: o `Drop` apaga a pasta —
+/// a vida útil fica amarrada ao uso, como o `PerfilEmDisco` (BUG-03 do
+/// QA: uma remoção manual "no fim" não basta se duas conferências
+/// dividirem o diretório por colisão de nome).
 #[cfg(target_os = "macos")]
-fn dir_da_conferencia() -> Result<PathBuf, ErroDeSessao> {
+struct DirDaConferencia(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Drop for DirDaConferencia {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Diretório de trabalho efêmero da conferência: dentro do temporário
+/// do sistema, apagado no `Drop` da guarda. O perfil gerado o libera
+/// para leitura e escrita (é a "pasta" do comando) e nega todo o resto,
+/// inclusive a pasta de dados do app e toda rede.
+///
+/// BUG-03 (QA, rodada 1): a unicidade tem de ser **real**. A forma
+/// anterior usava `DirBuilder::recursive(true)`, que devolve `Ok` para
+/// diretório existente — o retry por `AlreadyExists` nunca disparava e
+/// duas conferências paralelas (mesmo pid, nanos colidindo) dividiam a
+/// pasta: o `remove_dir_all` de uma apagava o `perfil.sb` da outra no
+/// meio do `sandbox-exec`. Agora: nome com pid + nanos + sequência por
+/// processo, e `create` **não-recursivo**, que falha `AlreadyExists` de
+/// verdade e faz o retry valer.
+#[cfg(target_os = "macos")]
+fn dir_da_conferencia() -> Result<DirDaConferencia, ErroDeSessao> {
     use std::os::unix::fs::DirBuilderExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCIA: AtomicU64 = AtomicU64::new(0);
     let base = std::env::temp_dir()
         .canonicalize()
         .map_err(|e| ErroDeSessao::FalhaDoHarness(format!("temporário ilegível: {e}")))?;
-    for tentativa in 0..10 {
+    for _ in 0..100 {
         let dir = base.join(format!(
-            "squad-versao-{}-{tentativa}-{}",
+            "squad-versao-{}-{}-{}",
             std::process::id(),
+            SEQUENCIA.fetch_add(1, Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
+                .map(|d| d.as_nanos())
                 .unwrap_or(0),
         ));
         match std::fs::DirBuilder::new()
-            .recursive(true)
+            .recursive(false)
             .mode(0o700)
             .create(&dir)
         {
-            Ok(()) => return Ok(dir),
+            Ok(()) => return Ok(DirDaConferencia(dir)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => {
                 return Err(ErroDeSessao::FalhaDoHarness(format!(
@@ -127,8 +164,11 @@ fn dir_da_conferencia() -> Result<PathBuf, ErroDeSessao> {
 /// Binário + ancestrais até a raiz da instalação (o harness lê recursos
 /// e dependências ao lado — mesma regra do medidor e da montagem), mais
 /// os runtimes de `programas_do_path` localizados no `PATH`.
+///
+/// `pub(crate)` para a montagem da sessão (`sessao_macos`), que monta a
+/// mesma lista no `EntradaDoPerfil` da sessão.
 #[cfg(target_os = "macos")]
-fn binarios_e_runtime(
+pub(crate) fn binarios_e_runtime(
     programa: &Path,
     perfil: &PerfilDeHarness,
     dados_do_app: &Path,
@@ -160,8 +200,11 @@ fn binarios_e_runtime(
 /// `ProgramaDoComando::Outro` sob os dados do app não tem leitura: a
 /// camada 4 nega `dados_do_app` inteiro e nada o relibera — o comando
 /// falha e a conferência fecha (fail-closed).
+///
+/// `pub(crate)` para a montagem (`sessao_macos`), que o usa para rodar o
+/// `comando_de_estado_de_login` do perfil na conferência de autenticação.
 #[cfg(target_os = "macos")]
-fn executar_comando_sem_rede(
+pub(crate) fn executar_comando_sem_rede(
     perfil: &PerfilDeHarness,
     programa: &Path,
     argumentos: &[String],
@@ -172,9 +215,11 @@ fn executar_comando_sem_rede(
 
     let falha =
         |e: std::io::Error| ErroDeSessao::FalhaDoHarness(format!("conferência de versão: {e}"));
+    // A guarda mantém a pasta viva durante toda a execução e a apaga no
+    // `Drop` — inclusive no caminho de erro (BUG-03).
     let dir = dir_da_conferencia()?;
-    let limpeza = dir.clone();
-    let resultado = (|| {
+    (|| {
+        let dir = &dir.0;
         let tmpdir = dir.join("tmp");
         let home = tmpdir.join("home");
         let git_vazio = dir.join("gitconfig-vazio");
@@ -242,7 +287,7 @@ fn executar_comando_sem_rede(
                     .join(":"),
             )
             .stdin(std::process::Stdio::null())
-            .current_dir(&dir);
+            .current_dir(dir);
         let saida = comando.output().map_err(|e| {
             ErroDeSessao::FalhaDoHarness(format!(
                 "não foi possível ler a versão de {}: {e}",
@@ -251,16 +296,14 @@ fn executar_comando_sem_rede(
         })?;
         let _ = em_disco.encerrar();
         Ok(saida)
-    })();
-    let _ = std::fs::remove_dir_all(&limpeza);
-    resultado
+    })()
 }
 
 /// Fora do macOS não existe Seatbelt: o comando de versão **não roda
 /// descoberto** — a conferência falha fechada (CA63). A leitura por
 /// `package.json` não executa nada e funciona em qualquer sistema.
 #[cfg(not(target_os = "macos"))]
-fn executar_comando_sem_rede(
+pub(crate) fn executar_comando_sem_rede(
     _perfil: &PerfilDeHarness,
     programa: &Path,
     _argumentos: &[String],

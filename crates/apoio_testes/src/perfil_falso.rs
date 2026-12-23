@@ -66,9 +66,11 @@ pub fn perfil_falso() -> PerfilDeHarness {
         }),
         ambiente_proibido: vec!["FALSO_PROIBIDO".to_string()],
         opcoes_proibidas: vec!["--proibida".to_string()],
+        // A versão medida é a que a extração produz do `--version`
+        // (`0.0.0-falso` → `0.0.0`), como nos perfis reais.
         versoes_medidas: vec![VersaoMedida {
-            versao: "0.0.0-falso".to_string(),
-            registro: "docs/conformidade/falso/0.0.0-falso.md".to_string(),
+            versao: "0.0.0".to_string(),
+            registro: "docs/conformidade/falso/0.0.0.md".to_string(),
             modos: vec![
                 (MODO_PLANO.to_string(), CategoriaDeModo::Plano),
                 (MODO_MANUAL.to_string(), CategoriaDeModo::Manual),

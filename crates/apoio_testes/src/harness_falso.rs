@@ -19,7 +19,11 @@
 //!   do grupo, mas foi visto e é morto pelo encerramento;
 //! - `preparar <s>`: cria filho, neto, nohup, sessao_nova e orfao numa
 //!   chamada e dorme `<s>` — o cenário do CA50;
-//! - `dormir <s>`: só dorme (o falso vivo esperando o encerramento).
+//! - `dormir <s>`: só dorme (o falso vivo esperando o encerramento);
+//! - `--version`: imprime a versão declarada do falso (`0.0.0-falso`) —
+//!   o comando de versão da conferência CA61 da SD-10;
+//! - `--version-falha`: imprime a versão e sai com código 3 — o O1 da
+//!   SD-10 (um comando de versão que falha não é versão).
 //!
 //! Saída: linhas `FALSO<TAB>evento<TAB>dados` no stdout; erros no stderr
 //! e código 2 em erro de uso, 1 em falha de execução.
@@ -258,6 +262,16 @@ pub fn executar(argumentos: &[String]) -> Result<(), ErroDoFalso> {
             anunciar("orfao", &orfao(s)?.to_string());
             dormir(s);
             Ok(())
+        }
+        "--version" => {
+            println!("0.0.0-falso");
+            Ok(())
+        }
+        "--version-falha" => {
+            // O1 da SD-10: saída de versão seguida de falha — a
+            // conferência tem de ver o código, não o número.
+            println!("0.0.0-falso");
+            std::process::exit(3);
         }
         "protocolo" => crate::protocolo_falso::executar(resto),
         outra => Err(ErroDoFalso::Uso(format!("operação desconhecida: {outra}"))),

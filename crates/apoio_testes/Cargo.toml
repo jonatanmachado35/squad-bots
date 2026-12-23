@@ -34,15 +34,6 @@ path = "src/bin/sonda_isolamento.rs"
 name = "acp_harness_falso"
 path = "src/bin/acp_harness_falso.rs"
 
-# Medidor de perfis reais (SD-07): roda o ACP de um harness real sob o
-# Seatbelt em modo de medição e imprime as negações coletadas. Ferramenta
-# de desenvolvimento — medir é tarefa da conformidade (TSR 7.4), que ainda
-# não existe; este binário resolve a medição desta tarefa sem virar
-# código de produto (este crate nunca é dependência do `app`).
-[[bin]]
-name = "medidor_de_perfis"
-path = "src/bin/medidor_de_perfis.rs"
-
 # O `protocolo_falso` (SD-06) fala JSON-RPC por linha e o `perfil_falso`
 # é um `PerfilDeHarness` de `squad_adapters`.
 [dependencies]

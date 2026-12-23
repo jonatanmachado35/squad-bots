@@ -423,3 +423,17 @@ pub fn marcador_unico(prefixo: &str) -> String {
         .map_or(0, |d| d.subsec_nanos());
     format!("{prefixo}-{}-{n}-{nanos:x}", std::process::id())
 }
+
+/// As oito conferências de abertura do adaptador aprovadas, para os
+/// testes de **protocolo** injetarem no `ClienteAcp` (SD-10): o cliente
+/// sozinho não executa conferência — elas pertencem à montagem
+/// (`sessao_macos`), que estes testes deliberadamente contornam para
+/// falar só protocolo com o `acp_harness_falso`. A nona (`SessaoUnica`)
+/// continua sendo do controlador.
+pub fn conferencias_aprovadas() -> Vec<squad_core::sessao::ResultadoDeConferencia> {
+    squad_core::sessao::Conferencia::TODAS
+        .iter()
+        .filter(|c| **c != squad_core::sessao::Conferencia::SessaoUnica)
+        .map(|c| squad_core::sessao::ResultadoDeConferencia::aprovada(*c))
+        .collect()
+}

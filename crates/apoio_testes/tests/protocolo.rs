@@ -116,6 +116,11 @@ fn cliente_com_perfil(
             .unwrap_or(squad_adapters::acp::cliente::CredencialDoCliente::Nenhuma),
         filtros,
     )
+    // O cliente sozinho não executa conferências (SD-10): quem abre pelo
+    // controlador injeta as oito aprovadas — o que estes testes exercem
+    // é o protocolo, não a montagem (essa vive no `sessao_macos` e é
+    // coberta pela suíte de conformidade).
+    .com_conferencias(comum::conferencias_aprovadas())
 }
 
 fn instante_de_teste() -> InstanteLocal {
@@ -808,7 +813,31 @@ fn agent_info_divergente_bloqueia_a_abertura() {
     let mut perfil = perfil_falso();
     perfil.confere_agent_info = true;
     perfil.versao_conferida = Some("9.9.9".to_string());
-    let mut cliente = cliente_com_perfil("padrao", &[], configuracao_curta(), None, vec![], perfil);
+    // O4 da SD-10: provar que o filho morre na abertura abortada — o
+    // lançador de teste guarda o pid do `acp_harness_falso` criado.
+    let pid_do_filho = Arc::new(std::sync::Mutex::new(0u32));
+    let guarda = Arc::clone(&pid_do_filho);
+    let mut cliente = ClienteAcp::novo(
+        perfil,
+        Box::new(move |_pedido| {
+            let filho = Command::new(FALSO)
+                .args(["protocolo", "padrao"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| {
+                    squad_core::sessao::ErroDeSessao::FalhaDoHarness(format!(
+                        "falha ao criar o falso: {e}"
+                    ))
+                })?;
+            *guarda.lock().unwrap() = filho.id();
+            Ok(Box::new(FilhoSimples::novo(filho)) as _)
+        }),
+        configuracao_curta(),
+        squad_adapters::acp::cliente::CredencialDoCliente::Nenhuma,
+        vec![],
+    );
     let (tx, _rx) = channel();
     let r = cliente.abrir(
         &PedidoDeAbertura {
@@ -829,10 +858,20 @@ fn agent_info_divergente_bloqueia_a_abertura() {
         Ok(_) => panic!("a sessão não devia ter aberto"),
         Err(e) => panic!("esperava FalhaDoHarness, veio {e:?}"),
     }
-    // O filho foi morto pelo `abortar_abertura` — se estivesse vivo,
-    // derrubar o cliente no fim do teste não pendura nada, mas o
-    // processo do falso prova a limpeza: o Drop do `Child` não espera,
-    // então conferimos com um kill de conferência logo em seguida.
+    // O4: o filho foi morto pelo `abortar_abertura` — `kill(pid, 0)`
+    // prova o processo morto (ESRCH), não só a intenção de matá-lo.
+    let pid = *pid_do_filho.lock().unwrap();
+    assert_ne!(pid, 0, "o lançador não registrou o pid do falso");
+    #[cfg(unix)]
+    {
+        let vivo = unsafe { libc::kill(pid as i32, 0) };
+        assert_eq!(vivo, -1, "o falso ficou vivo depois da abertura abortada");
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH),
+        );
+    }
+    let _ = pid;
 }
 
 /// BUG-02 (QA, rodada 3): versão conferida igual à anunciada no
