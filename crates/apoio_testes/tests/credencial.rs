@@ -494,7 +494,13 @@ fn sentinela_do_ca60_e_mascarada_na_entrega_por_variaveis() {
     let ambiente_do_filho = ambiente.clone();
     let chave_do_falso = chave.clone();
     let mut perfil = perfil_falso();
-    perfil.credencial_pelo_canal = false; // perfil de entrega por variáveis
+    // perfil de entrega por variáveis
+    perfil.entrega_da_credencial = MecanismoDeEntrega::Variaveis {
+        nomes: NomesDeVariaveis {
+            endereco: "PROVEDOR_BASE_URL".to_string(),
+            chave: "PROVEDOR_API_KEY".to_string(),
+        },
+    };
     let mut cliente = ClienteAcp::novo(
         perfil,
         Box::new(move |pedido| {
@@ -657,7 +663,18 @@ fn endereco_e_chave_exige_a_credencial_do_mecanismo_do_perfil() {
     ];
     for (pelo_canal, credencial) in casos {
         let mut perfil = perfil_falso();
-        perfil.credencial_pelo_canal = pelo_canal;
+        perfil.entrega_da_credencial = if pelo_canal {
+            MecanismoDeEntrega::CanalDoProtocolo {
+                cabecalho: CabecalhoDaChave::BearerToken,
+            }
+        } else {
+            MecanismoDeEntrega::Variaveis {
+                nomes: NomesDeVariaveis {
+                    endereco: "PROVEDOR_BASE_URL".to_string(),
+                    chave: "PROVEDOR_API_KEY".to_string(),
+                },
+            }
+        };
         let lancado = Arc::new(AtomicBool::new(false));
         let mut cliente = ClienteAcp::novo(
             perfil,
@@ -682,7 +699,12 @@ fn endereco_e_chave_exige_a_credencial_do_mecanismo_do_perfil() {
     // check de credencial — falha só dentro do lançador (a composição
     // certa alcança a montagem do processo).
     let mut perfil_variaveis = perfil_falso();
-    perfil_variaveis.credencial_pelo_canal = false;
+    perfil_variaveis.entrega_da_credencial = MecanismoDeEntrega::Variaveis {
+        nomes: NomesDeVariaveis {
+            endereco: "PROVEDOR_BASE_URL".to_string(),
+            chave: "PROVEDOR_API_KEY".to_string(),
+        },
+    };
     let lancado = Arc::new(AtomicBool::new(false));
     let mut cliente = ClienteAcp::novo(
         perfil_variaveis,

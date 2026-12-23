@@ -749,14 +749,32 @@ impl SessaoDeAgent for ClienteAcp {
         //   `filtro_da_chave`, mas vem com `credencial.is_some()`:
         //   `credencial.is_none() && filtro_da_chave.is_some()` é
         //   exatamente a variante `Filtro`, nem `Nenhuma` nem `Canal`.
+        // R1 (herdado da SD-08, fail-closed simétrico): `authenticate`
+        // é por **perfil**, não por modo — uma composição errada que
+        // entregue `Canal` num pedido de `LoginOficial` dispararia o
+        // `authenticate` pelo caminho `canal` abaixo. O cliente recusa
+        // aqui, antes de subir qualquer processo: no login oficial
+        // nenhuma credencial chega ao cliente (a montagem usa
+        // `em_ambiente_e_cliente()`, que produz `Nenhuma`). Vale para
+        // `Canal` e para `Filtro`: chave composta no modo errado é
+        // sempre composição inválida.
+        if pedido.modo_de_autenticacao == ModoDeAutenticacao::LoginOficial
+            && (self.credencial.is_some() || self.filtro_da_chave.is_some())
+        {
+            return Err(ErroDeSessao::EstadoInvalido(
+                "o modo login oficial não aceita credencial endereço e chave: \
+                 o authenticate é do perfil, não do modo"
+                    .to_string(),
+            ));
+        }
         if pedido.modo_de_autenticacao == ModoDeAutenticacao::EnderecoEChave {
-            let credencial_do_mecanismo = if self.perfil.credencial_pelo_canal {
+            let credencial_do_mecanismo = if self.perfil.credencial_pelo_canal() {
                 self.credencial.is_some()
             } else {
                 self.credencial.is_none() && self.filtro_da_chave.is_some()
             };
             if !credencial_do_mecanismo {
-                let mecanismo = if self.perfil.credencial_pelo_canal {
+                let mecanismo = if self.perfil.credencial_pelo_canal() {
                     "pelo canal do protocolo"
                 } else {
                     "por variáveis de ambiente"
@@ -793,11 +811,11 @@ impl SessaoDeAgent for ClienteAcp {
                 "fs": { "readTextFile": false, "writeTextFile": false },
                 "terminal": false,
             });
-            let canal = self.perfil.credencial_pelo_canal && self.credencial.is_some();
+            let canal = self.perfil.credencial_pelo_canal() && self.credencial.is_some();
             if canal {
                 capabilities["auth"] = json!({ "_meta": { "gateway": true } });
             }
-            self.pedir(
+            let resultado_initialize = self.pedir(
                 "initialize",
                 json!({
                     "protocolVersion": mensagens::PROTOCOL_VERSION,
@@ -809,6 +827,40 @@ impl SessaoDeAgent for ClienteAcp {
                 }),
                 self.configuracao.prazo_initialize,
             )?;
+
+            // CA61 (TSR 7.5): quando o perfil declara que o
+            // `agentInfo.version` existe, ele é conferido contra a
+            // versão medida **antes de qualquer uso da sessão** —
+            // divergência é `FalhaAoAbrir` e a abertura aborta com o
+            // processo encerrado (`abortar_abertura` abaixo). Falta do
+            // campo, falta da versão conferida ou divergência: tudo
+            // falha fechado.
+            if self.perfil.confere_agent_info {
+                let info: mensagens::ResultadoDeInitialize =
+                    serde_json::from_value(resultado_initialize).map_err(|_| {
+                        ErroDeSessao::FalhaDoHarness(
+                            "o initialize veio sem agentInfo legível".to_string(),
+                        )
+                    })?;
+                let anunciada = info.agent_info.and_then(|a| a.version).ok_or_else(|| {
+                    ErroDeSessao::FalhaDoHarness(
+                        "o perfil declara agentInfo, mas o initialize não o trouxe".to_string(),
+                    )
+                })?;
+                let esperada = self.perfil.versao_conferida.clone().ok_or_else(|| {
+                    ErroDeSessao::FalhaDoHarness(
+                        "o perfil pede a conferência do agentInfo, mas a montagem \
+                         não conferiu a versão antes de abrir"
+                            .to_string(),
+                    )
+                })?;
+                if anunciada != esperada {
+                    return Err(ErroDeSessao::FalhaDoHarness(format!(
+                        "o initialize anunciou a versão `{anunciada}`, \
+                         divergente da conferida `{esperada}`"
+                    )));
+                }
+            }
 
             if canal {
                 // O Segredo é consumido aqui e sai de escopo no fim do

@@ -25,6 +25,11 @@ time = { version = "0.3", features = ["local-offset"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0"
+# sha256 dos arquivos de preparação obrigatória (TSR 7.2 item 10, CA58,
+# SD-07): o perfil declara o hash esperado e a preparação confere o
+# arquivo antes de cada sessão. Já está na árvore do lock; licença
+# conferida com `cargo deny` (MIT/Apache-2.0).
+sha2 = "0.10"
 squad_core = { path = "../core" }
 toml = "1.2.3"
 # sem `apple-native` o keyring cai no store `mock` (em memória, por
