@@ -91,7 +91,9 @@ fn cliente_para(
             Ok(Box::new(FilhoSimples::novo(filho)) as _)
         }),
         configuracao,
-        credencial,
+        credencial
+            .map(squad_adapters::acp::cliente::CredencialDoCliente::Canal)
+            .unwrap_or(squad_adapters::acp::cliente::CredencialDoCliente::Nenhuma),
         filtros,
     )
 }
@@ -506,7 +508,7 @@ fn modo_endereco_e_chave_sem_credencial_falha_antes_de_subir_o_filho() {
     );
     match r {
         Err(ErroDoControlador::AdaptadorNaoAbriu(m)) => {
-            assert!(m.contains("CredencialDoProtocolo"), "mensagem: {m}");
+            assert!(m.contains("pelo canal do protocolo"), "mensagem: {m}");
         }
         Ok(_) => panic!("a sessão não devia ter aberto"),
         Err(e) => panic!("esperava AdaptadorNaoAbriu, veio {e:?}"),

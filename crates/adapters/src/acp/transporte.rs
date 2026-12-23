@@ -300,7 +300,12 @@ fn escritor(
                 mensagens::escapar_json_no_buffer(segredo.expor(), &mut linha);
                 linha.extend_from_slice(&depois);
                 linha.push(b'\n');
-                entrada.write_all(&linha).and_then(|_| entrada.flush())
+                let resultado = entrada.write_all(&linha).and_then(|_| entrada.flush());
+                // O buffer carregou a chave em claro: zera no drop como o
+                // próprio `Segredo` faz (melhor esforço, mesmo padrão).
+                linha.fill(0);
+                std::hint::black_box(&linha);
+                resultado
             }
         };
         if let Err(e) = resultado {

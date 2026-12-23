@@ -41,9 +41,17 @@
 //!   é fragmentada por `\n` no stderr e ecoada, no turno, dentro de um
 //!   pedaço de texto, de um título de ferramenta e da descrição do
 //!   pedido de permissão — todo texto harness→dev passa pelo filtro.
+//!   Sem `authenticate` (entrega por variáveis, BUG-01), o valor ecoado
+//!   é o `<chave>` do argumento, como um harness que devolve o que
+//!   recebeu pelo ambiente.
 //! - qualquer roteiro com uma `<chave>` como segundo argumento: espera
 //!   `authenticate` cujo cabeçalho termina com ela; chave errada → erro
 //!   "não autenticado".
+//! - `--ambiente` (argumento opcional, SD-08): antes de começar o
+//!   protocolo, despeja no **stderr** o próprio ambiente (`ENV<TAB>NOME=VALOR`)
+//!   e o ambiente de um **filho** (`FILHO<TAB>ENV<TAB>NOME=VALOR`), para a
+//!   varredura sentinela do CA60 provar que a chave entregue pelo canal
+//!   não reaparece no ambiente do harness nem dos seus filhos.
 //!
 //! Erros do falso no stderr e código 2 em erro de uso.
 
@@ -178,8 +186,17 @@ impl Falso {
                 // BUG-02 (QA, rodada 2): a chave recebida no
                 // `authenticate` volta dentro das strings do protocolo
                 // — título de ferramenta, pedaço de texto e descrição
-                // do pedido de permissão.
-                let vazada = self.recebido.clone().unwrap_or_default();
+                // do pedido de permissão. BUG-01 (QA, SD-08): sem
+                // `authenticate` (entrega por variáveis), a chave veio
+                // como argumento — o eco hostil é o mesmo.
+                let vazada = self
+                    .recebido
+                    .clone()
+                    .or_else(|| self.chave_esperada.clone())
+                    .unwrap_or_default();
+                // Eco hostil também no stderr — o anel capturado só pode
+                // mostrá-lo mascarado.
+                eprintln!("falso: processando {vazada}");
                 self.enviar(&notificacao_atualizacao(
                     &self.sessao,
                     json!({"sessionUpdate":"tool_call","toolCallId":"v1","title":format!("executar {vazada}"),"kind":"execute","status":"pending"}),
@@ -494,12 +511,63 @@ impl Falso {
     }
 }
 
+/// Despeja no stderr o ambiente do falso e o de um filho (`--ambiente`,
+/// SD-08/CA60): linhas `ENV<TAB>N=V` do próprio processo e linhas
+/// `FILHO<TAB>ENV<TAB>N=V` de um `acp_harness_falso ambiente` criado com
+/// o ambiente herdado — é a prova de que a chave do canal não reaparece
+/// no ambiente de processos internos (condição 1 da emenda da 008).
+fn despejar_ambiente() -> Result<(), ErroDoFalso> {
+    for linha in crate::harness_falso::listar_ambiente().lines() {
+        eprintln!("{linha}");
+    }
+    let exe = std::env::current_exe().map_err(|fonte| ErroDoFalso::Io {
+        acao: "achar o próprio executável",
+        fonte,
+    })?;
+    let saida = std::process::Command::new(exe)
+        .arg("ambiente")
+        .output()
+        .map_err(|fonte| ErroDoFalso::Io {
+            acao: "listar o ambiente do filho",
+            fonte,
+        })?;
+    let texto = String::from_utf8_lossy(&saida.stdout);
+    for linha in texto.lines() {
+        eprintln!("FILHO\t{linha}");
+    }
+    Ok(())
+}
+
 /// Ponto de entrada da operação `protocolo`.
 pub fn executar(argumentos: &[String]) -> Result<(), ErroDoFalso> {
     let roteiro = argumentos
         .first()
         .ok_or_else(|| ErroDoFalso::Uso("esperava o nome do roteiro".to_string()))?;
-    let chave_esperada = argumentos.get(1).cloned();
+    let chave_esperada = argumentos.get(1).filter(|a| !a.starts_with("--")).cloned();
+    // Posicionais sempre antes das flags: um argumento sem `--` depois
+    // de uma flag (ou um segundo posicional) é erro de uso, nunca
+    // ignorado (observação do QA — `padrao --ambiente <chave>`
+    // descartava a chave em silêncio).
+    let mut viu_flag = false;
+    let mut posicionais = 0;
+    for a in &argumentos[1..] {
+        if a.starts_with("--") {
+            viu_flag = true;
+            continue;
+        }
+        posicionais += 1;
+        if viu_flag {
+            return Err(ErroDoFalso::Uso(
+                "argumento posicional depois de flag; a chave vem antes das flags".to_string(),
+            ));
+        }
+        if posicionais > 1 {
+            return Err(ErroDoFalso::Uso("argumento posicional a mais".to_string()));
+        }
+    }
+    if argumentos.iter().any(|a| a == "--ambiente") {
+        despejar_ambiente()?;
+    }
     let mut falso = Falso {
         roteiro: roteiro.clone(),
         chave_esperada,
