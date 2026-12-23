@@ -66,26 +66,38 @@ Situação em 2026-12-23:
   a tabela `consumo_turnos (projeto_id, dia_local, turnos)`, migração por `user_version`,
   implementação real da porta de armazenamento de consumo e o `RelogioDoSistema` — CA64 e
   CA35, PR 14; nota: o TSR cita `chrono` no 7.9, mas o cargo deny o reprova por RUSTSEC
-  unmaintained, entrou `time`, a alternativa que o próprio 7.9 prevê) e SD-06 (PR desta
-  tarefa): cliente ACP genérico — transporte JSON-RPC por linha com escritora/leitora,
-  mensagens serde tolerantes, `ClienteAcp` implementando `SessaoDeAgent` parametrizado por
-  perfil, mascaramento de segredo em todo texto harness→dev — e a parte de protocolo do
-  `acp_harness_falso`, PR 15) e SD-08 (PR desta tarefa): credencial — cofre keyring com
-  referência opaca `chave:v1:<id>` no `projeto.toml`, entrega pelo mecanismo do perfil
-  (`Variaveis` no ambiente ou `CanalDoProtocolo`), `CredencialDoCliente` como enum fechado
-  que torna chave sem máscara não-representável, fail-closed simétrico (credencial ausente
-  ou do mecanismo errado falha antes de subir o processo), detecção do CA42 dos 13 itens
-  do TSR 7.7 com valores só em memória, varredura sentinela do CA60 nos dois mecanismos,
-  e a preparação do adaptador do Claude Code (T-14) com lock fixo em `recursos/` e teste
-  de licenças. **Pontos de atenção:** `conferencias_stub_da_sd06()` é provisória —
-  a fábrica de sessão (SD-07+) compõe as conferências reais e a apaga; se ela chegar à
-  SD-07, o CA43 morre. Critérios que a SD-07 herda desta tarefa: recusar `Canal` em
-  `LoginOficial` no `abrir` ou garantir que a fábrica nunca compõe (authenticate é por
-  perfil, não por modo); compor a entrega da credencial por `em_ambiente_e_cliente()`,
-  que carrega as duas metades juntas.
-- **Próximas, sem tela:** SD-07 (perfis reais dos três harnesses; depende da SD-06 e da
-  decisão N1 do dono — pendência 1). Depois SD-10, SD-11 e SD-14, na ordem de dependência
-  da seção 10 do TSR.
+  unmaintained, entrou `time`, a alternativa que o próprio 7.9 prevê), SD-06 (cliente ACP
+  genérico — transporte JSON-RPC por linha com escritora/leitora, mensagens serde
+  tolerantes, `ClienteAcp` implementando `SessaoDeAgent` parametrizado por perfil,
+  mascaramento de segredo em todo texto harness→dev — e a parte de protocolo do
+  `acp_harness_falso`, PR 15), SD-08 (credencial — cofre keyring com referência opaca
+  `chave:v1:<id>` no `projeto.toml`, entrega pelo mecanismo do perfil, `CredencialDoCliente`
+  como enum fechado que torna chave sem máscara não-representável, fail-closed simétrico,
+  detecção do CA42 com valores só em memória, varredura sentinela do CA60 nos dois
+  mecanismos, preparação do adaptador do Claude Code (T-14) com lock fixo em `recursos/`
+  e teste de licenças, PR 16) e SD-07 (PR desta tarefa): perfis reais dos três harnesses
+  como dado medido — `PerfilDeHarness` completo (16 itens, modos por versão), localização
+  de binários, versão conferida dentro do sandbox sem rede com `agentInfo.version` no
+  initialize (CA61), preparação obrigatória com hash (CA58), adaptador "não suportado"
+  fora do macOS (CA63), medição real dos caminhos e `mach-lookup` mínimos na máquina do
+  dono, e nenhum destino de telemetria (statsig medido e removido — CA25). Os três perfis
+  nascem com `versoes_medidas` vazia: **tudo indisponível por desenho até a SD-10**
+  produzir os registros de conformidade. Decisão do dono registrada em memória: o
+  `network-bind`/`network-inbound` loopback amplo do OpenCode é aceito
+  (`decisions/2026-12-23-opencode-inbound-loopback-aceito.md`).
+  **Pontos de atenção:** `conferencias_stub_da_sd06()` continua provisória e NÃO foi
+  apagada nesta tarefa — a fábrica de sessão que compõe as conferências reais é da SD-10
+  (executor de conformidade abre sessão real); se a stub chegar à SD-10, o CA43 morre.
+  Critérios que a SD-10 herda: o modo de medição migra do binário dev-only
+  `medidor_de_perfis` para o `squad_conformidade` (não vira segundo executor permanente);
+  compor a entrega da credencial por `em_ambiente_e_cliente()`; as funções de montagem
+  desta tarefa (`localizar_binario` → `conferir_versao` → `preparacao` → `abrir`) são
+  peças órfãs até a fábrica existir. Follow-ups registrados na PR da SD-07: exit status
+  do comando de versão ignorado, `$schema` não medido no `opencode.json`, assert de morte
+  do filho no teste do `agentInfo`, aliases curtos de opções proibidas não medidos.
+- **Próximas, sem tela:** SD-10 (conformidade; depende da SD-07 e da SD-08, ambas
+  mergeadas — **liberada**, mas a decisão N1 do dono segue pendente e afeta o catálogo).
+  Depois SD-11 e SD-14, na ordem de dependência da seção 10 do TSR.
 - **Bloqueadas:** SD-12 e SD-13 (interface), até existir o design das telas do sob demanda
   (pergunta 16 da spec 002); o `DESIGN.md` e a pasta `design/` são de outra sessão.
 - **Parada:** fatia 1 (devops vigilante), até o dono decidir onde a esteira-cobaia roda (spec
