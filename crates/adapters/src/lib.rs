@@ -18,10 +18,17 @@
 //!   conferência 4.
 //! - [`git_local`]: leituras `git` locais do app (SD-05): quarentena de
 //!   push (CA57).
+//! - [`armazenamento`]: banco de estado SQLite em `<dados>/estado.db`
+//!   (SD-09): tabela `consumo_turnos`, contagem de turnos por projeto e
+//!   dia local persistida entre reinícios (CA64, CA35).
+//! - [`relogio`]: relógio do sistema (SD-09): dia local e monotônico para
+//!   a porta `Relogio` do domínio.
 
+pub mod armazenamento;
 pub mod catalogo;
 pub mod git_local;
 pub mod isolamento;
 pub mod processo;
 pub mod projeto;
 pub mod proxy;
+pub mod relogio;

@@ -11,9 +11,27 @@ name = "squad_adapters"
 path = "src/lib.rs"
 
 [dependencies]
+# Dia local para a chave da contagem de turnos (TSR 7.9, SD-09). `time`
+# em vez de `chrono`: o `cargo deny --locked check` reprova `chrono` por
+# aviso de crate sem manutenção (RUSTSEC-2026-0543), então a alternativa
+# que o próprio TSR prevê entra. `local-offset` é a feature que lê o
+# fuso do sistema para `OffsetDateTime::now_local`. Licença conferida
+# com `cargo deny` (MIT/Apache-2.0).
+time = { version = "0.3", features = ["local-offset"] }
+# SQLite embutido para `<dados>/estado.db` (TSR 7.9, SD-09; decidido no
+# TSR 2026-11-17). `bundled`: o binário não depende da versão do SQLite
+# do sistema — o macOS ainda traz uma antiga sem `RETURNING` e a CA22
+# exige compilar nos três sistemas. Licença conferida com `cargo deny`.
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 squad_core = { path = "../core" }
 toml = "1.2.3"
+
+# Os testes de integração do consumo montam a regra de consumo do núcleo
+# sobre o banco real, com o `RelogioFalso` para controlar a virada do
+# dia (feature `falsos` ligada só aqui — convenção N7).
+[dev-dependencies]
+squad_core = { path = "../core", features = ["falsos"] }
 
 # `killpg`/`kill` e libproc (`proc_listpids`, `proc_pidinfo`) no processo
 # do harness (TSR 7.5, T-8; SD-05). Escolha `libc` em vez de `sysinfo`
