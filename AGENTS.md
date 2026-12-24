@@ -104,7 +104,7 @@ Situação em 2026-12-23:
   endereço e chave em loopback e remoto, Devin login oficial, OpenCode com medição do
   login, Claude Code login oficial para o CA59) e então SD-11 (roteiro do CA56 na máquina
   do dono — a variante "OpenCode sem ask" mora no `squad_conformidade`). Depois SD-14.
-- **Preparação da execução (PR desta entrega):** medições no gateway real do dono
+- **Preparação da execução (PR 19, mergeada):** medições no gateway real do dono
   (9router em loopback) que mudaram o desenho antes da primeira execução — (a) o gateway
   valida chaves, então o executor passa a usar a chave real pré-gravada no cofre pelo
   operador, como credencial e alvo da varredura, com limpeza RAII e o prefixo
@@ -117,6 +117,25 @@ Situação em 2026-12-23:
   (`cc/claude-haiku-4-5-20251001` respondeu em sonda de 1 token); os nomes sem prefixo
   caem num provider sem credenciais. A chave do gateway NÃO é gravada em lugar nenhum do
   repositório ou da memória — entra no cofre pelo operador na hora da execução.
+- **Correção do gravador no loopback (branch `fix/SD-10-gravador-loopback`, commit local,
+  sem push):** o gravador de passagem do T-18 só era montado quando não havia `--endereco`;
+  com `--endereco` o item `chave_ate_o_gateway` saía "não aplicável" e o registro nunca
+  ficava completo (e sem `--endereco` o tráfego caía num sorvedouro). Agora, no modo
+  endereço e chave com credencial pelo canal, o gravador entra entre o harness e o gateway
+  quando não há endereço (sorvedouro dos testes) **ou** o endereço é `http://` em loopback
+  (`localhost`, `127.0.0.1`, `::1`, classificação única em
+  `squad_core::projeto::sob_demanda::destino_http_de_loopback`, sem DNS): ele encaminha ao
+  gateway e a sessão recebe o endereço do gravador (`http://127.0.0.1:<porta do gravador>`
+  com caminho, query e fragmento originais; o Seatbelt libera só essa porta). O `Host` não
+  é reescrito. Dois defeitos do próprio gravador, achados por teste, também corrigidos:
+  cliente que fecha só a escrita perdia a resposta, e destino inalcançável deixava o
+  cliente pendurado. O campo `destino_do_recorde` morreu. **Pendência que é decisão do
+  dono — modo remoto:** com endereço remoto (ou `https://`) nenhum gravador é montado,
+  `chave_ate_o_gateway` fica "não aplicável" com a observação de que o T-18 só vale no
+  loopback, e o registro continua incompleto (as exigências de `registro.rs` não mudaram).
+  Falta o dono decidir como a chave do modo remoto é provada (por exemplo, gateway remoto
+  que confirma o recebimento, ou aceitar a prova só no loopback). Nenhuma execução real
+  foi feita com esta correção; as execuções reais seguem como "próximas" acima.
 - **Bloqueadas:** SD-12 e SD-13 (interface), até existir o design das telas do sob demanda
   (pergunta 16 da spec 002); o `DESIGN.md` e a pasta `design/` são de outra sessão.
 - **Parada:** fatia 1 (devops vigilante), até o dono decidir onde a esteira-cobaia roda (spec
