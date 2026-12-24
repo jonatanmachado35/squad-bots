@@ -84,6 +84,7 @@ fn registro_malformado_e_versao_divergente_fecham() {
         versao: "9.9.9".to_string(),
         data: "2026-12-28".to_string(),
         modo_de_autenticacao: "endereco-e-chave".to_string(),
+        modelo: None,
         condicoes_canal: None,
         itens: Vec::new(),
     };
@@ -106,6 +107,7 @@ fn item_falho_e_item_ausente_fecham() {
         versao: "0.0.0".to_string(),
         data: "2026-12-28".to_string(),
         modo_de_autenticacao: "endereco-e-chave".to_string(),
+        modelo: None,
         condicoes_canal: Some(squad_conformidade::registro::CondicoesDoCanal {
             sentinela_ausente_do_ambiente: true,
             authenticate_nao_persistido: true,

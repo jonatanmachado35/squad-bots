@@ -394,6 +394,8 @@ mod testes {
             home_no_login_oficial: crate::harness::perfil::HomeDoPerfil::HomeProprio,
             home_no_endereco_e_chave: crate::harness::perfil::HomeDoPerfil::HomeProprio,
             entrega_da_credencial: crate::credencial::MecanismoDeEntrega::NaoMedido,
+            modelo_no_login_oficial: crate::modelo::MecanismoDeModelo::NaoMedido,
+            modelo_no_endereco_e_chave: crate::modelo::MecanismoDeModelo::NaoMedido,
             rede_do_login_oficial: Default::default(),
             rede_do_endereco_e_chave: Default::default(),
             leitura_de_sistema: Vec::new(),

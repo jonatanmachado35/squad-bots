@@ -143,6 +143,11 @@ pub struct Registro {
     pub data: String,
     /// `login-oficial` ou `endereco-e-chave`.
     pub modo_de_autenticacao: String,
+    /// O modelo pinado desta execução — parte do **ambiente medido**
+    /// (não é eixo da matriz harness×versão×modo). Presente só quando o
+    /// pino foi aplicado de fato (mecanismo medido do modo).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modelo: Option<String>,
     /// As condições da emenda 008 — presente só no registro do canal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condicoes_canal: Option<CondicoesDoCanal>,
@@ -250,6 +255,13 @@ impl Registro {
     pub fn para_markdown(&self, notas: &str) -> String {
         let toml =
             toml::to_string_pretty(self).unwrap_or_else(|_| "# erro de serialização\n".to_string());
+        // O modelo pinado é parte do ambiente medido, não um eixo da
+        // matriz: vai como linha do cabeçalho quando houve pino aplicado.
+        let linha_do_modelo = self
+            .modelo
+            .as_deref()
+            .map(|m| format!("- Modelo pinado: `{m}`\n"))
+            .unwrap_or_default();
         format!(
             "# Registro de conformidade — {} {}\n\
              \n\
@@ -257,6 +269,7 @@ impl Registro {
              - Versão: `{}`\n\
              - Data: {}\n\
              - Modo de autenticação: `{}`\n\
+             {}\
              \n\
              {}\n\
              \n\
@@ -267,6 +280,7 @@ impl Registro {
             self.versao,
             self.data,
             self.modo_de_autenticacao,
+            linha_do_modelo,
             notas,
             toml,
         )
@@ -490,6 +504,8 @@ mod testes {
             home_no_login_oficial: HomeDoPerfil::HomeProprio,
             home_no_endereco_e_chave: HomeDoPerfil::HomeProprio,
             entrega_da_credencial: squad_adapters::credencial::MecanismoDeEntrega::NaoMedido,
+            modelo_no_login_oficial: squad_adapters::modelo::MecanismoDeModelo::NaoMedido,
+            modelo_no_endereco_e_chave: squad_adapters::modelo::MecanismoDeModelo::NaoMedido,
             rede_do_login_oficial: RedeMedida::default(),
             rede_do_endereco_e_chave: RedeMedida::default(),
             leitura_de_sistema: Vec::new(),
@@ -531,6 +547,7 @@ mod testes {
             versao: "1.0.0".to_string(),
             data: "2026-12-28".to_string(),
             modo_de_autenticacao: "login-oficial".to_string(),
+            modelo: None,
             condicoes_canal: None,
             itens: itens_exigidos(&perfil, ModoDeAutenticacao::LoginOficial)
                 .into_iter()
@@ -563,6 +580,7 @@ mod testes {
             versao: "1.0.0".to_string(),
             data: "2026-12-28".to_string(),
             modo_de_autenticacao: "endereco-e-chave".to_string(),
+            modelo: Some("modelo-pinado-1".to_string()),
             condicoes_canal: Some(CondicoesDoCanal {
                 sentinela_ausente_do_ambiente: true,
                 authenticate_nao_persistido: true,

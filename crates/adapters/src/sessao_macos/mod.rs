@@ -116,6 +116,12 @@ pub struct MontagemDaSessao {
     pub modo: ModoDeAutenticacao,
     /// Endereço do provedor cadastrado (só `EnderecoEChave`).
     pub endereco: Option<String>,
+    /// O pino de modelo do projeto (spec 001). Entra no processo **só**
+    /// pelo mecanismo medido do perfil para o `modo` (hoje: variável de
+    /// ambiente declarada no perfil — `ANTHROPIC_MODEL` no Claude Code
+    /// endereço e chave); num modo sem mecanismo medido o campo é
+    /// silenciado e o aviso sai em [`SessaoMontada::avisos`].
+    pub modelo: Option<String>,
     /// O cofre a ler — `CofreDoSistema` no produto; o executor injeta o
     /// de memória nas execuções com sentinela.
     pub cofre: Arc<dyn Cofre>,
@@ -203,6 +209,9 @@ pub struct SessaoMontada {
     /// Nomes das variáveis do ambiente fechado montado (CA51: a suíte
     /// confere a lista sem tocar valores).
     nomes_do_ambiente: Vec<String>,
+    /// Avisos não-fatais da montagem (hoje: o pino de modelo silenciado
+    /// num modo sem mecanismo medido — preferência, nunca erro).
+    avisos: Vec<String>,
 }
 
 impl SessaoMontada {
@@ -239,6 +248,14 @@ impl SessaoMontada {
     #[must_use]
     pub fn nomes_do_ambiente(&self) -> &[String] {
         &self.nomes_do_ambiente
+    }
+
+    /// Avisos não-fatais produzidos na montagem (ex.: pino de modelo
+    /// silenciado num modo sem mecanismo medido). O chamador — executor
+    /// de conformidade ou a camada de sessão do app — mostra ao operador.
+    #[must_use]
+    pub fn avisos(&self) -> &[String] {
+        &self.avisos
     }
 
     /// O `stderr` bruto capturado do harness (anel em memória).
@@ -730,6 +747,18 @@ fn montar(
         ),
     };
     variaveis_do_perfil.extend(variaveis_da_credencial);
+    // Pino de modelo: mesmo canal da credencial (variável do perfil por
+    // modo). `NaoMedido` silencia com aviso — preferência, nunca erro,
+    // nunca aplicado escondido.
+    let (variavel_do_modelo, aviso_do_modelo) =
+        crate::modelo::resolver_modelo(perfil.modelo_para(pedido.modo), pedido.modelo.as_deref());
+    if let Some(par) = variavel_do_modelo {
+        variaveis_do_perfil.push(par);
+    }
+    let mut avisos = Vec::new();
+    if let Some(aviso) = aviso_do_modelo {
+        avisos.push(aviso);
+    }
     for (nome, _) in &variaveis_do_perfil {
         if perfil.ambiente_proibido.contains(nome) {
             return Err(interno!(format!(
@@ -833,6 +862,7 @@ fn montar(
         perfil_em_disco,
         versao_lida,
         nomes_do_ambiente,
+        avisos,
     })
 }
 

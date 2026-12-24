@@ -71,6 +71,10 @@ pub fn perfil_de_opencode() -> Result<PerfilDeHarness, ErroDoPerfilDeHarness> {
         home_no_endereco_e_chave: HomeDoPerfil::HomeProprio,
         // Item 3: login/endereço e chave não medidos (SD-10).
         entrega_da_credencial: MecanismoDeEntrega::NaoMedido,
+        // Pino de modelo: nenhum mecanismo medido nos dois modos — um
+        // `modelo` informado é silenciado com aviso.
+        modelo_no_login_oficial: crate::modelo::MecanismoDeModelo::NaoMedido,
+        modelo_no_endereco_e_chave: crate::modelo::MecanismoDeModelo::NaoMedido,
         // Item 5: o `acp` fala com o servidor próprio em loopback —
         // medido nesta tarefa (servidor HTTP do OpenCode em 127.0.0.1,
         // porta efêmera). Nenhum destino externo medido.

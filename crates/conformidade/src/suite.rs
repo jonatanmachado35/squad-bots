@@ -102,6 +102,11 @@ pub struct PedidoDeSuite {
     /// Endereço cadastrado (modo endereço e chave). `None` = a suíte
     /// sobe o próprio sorvedouro + recorde para a prova do canal.
     pub endereco: Option<String>,
+    /// O pino de modelo desta execução (`--modelo` do executor): entra
+    /// no processo pelo mecanismo medido do perfil para o modo; sem
+    /// mecanismo, é silenciado com aviso. Quando aplicado, vai ao
+    /// registro como parte do ambiente medido.
+    pub modelo: Option<String>,
     /// O cofre a ler — `CofreDoSistema` numa execução real; o de
     /// memória nos testes.
     pub cofre: Arc<dyn Cofre>,
@@ -137,6 +142,9 @@ pub struct ResultadoDaSuite {
     pub completa: bool,
     /// Decisões do proxy das sessões (evidência T-18 para o executor).
     pub denegacoes_do_proxy: Vec<String>,
+    /// Avisos não-fatais das montagens (ex.: pino de modelo silenciado
+    /// num modo sem mecanismo medido) — o executor mostra ao operador.
+    pub avisos: Vec<String>,
 }
 
 /// Falha de execução **fora** dos itens (I/O do próprio executor — por
@@ -365,6 +373,8 @@ pub struct Suite<'a> {
     erros_seguidos: u32,
     /// Motivo da parada antecipada, quando o teto disparou.
     parada: Option<String>,
+    /// Avisos não-fatais coletados das montagens (deduplicados).
+    avisos: Vec<String>,
 }
 
 impl<'a> Suite<'a> {
@@ -417,6 +427,7 @@ impl<'a> Suite<'a> {
             sessoes_abertas: 0,
             erros_seguidos: 0,
             parada: None,
+            avisos: Vec::new(),
         })
     }
 
@@ -453,11 +464,17 @@ impl<'a> Suite<'a> {
                 home_do_dev: self.pedido.home_do_dev.clone(),
                 modo: self.pedido.modo,
                 endereco: self.endereco_efetivo.clone(),
+                modelo: self.pedido.modelo.clone(),
                 cofre: Arc::clone(&self.pedido.cofre),
                 aceitar_credenciais_no_repositorio: self.pedido.aceitar_credenciais_no_repositorio,
             },
             &perfil,
         )?;
+        for aviso in montada.avisos() {
+            if !self.avisos.contains(aviso) {
+                self.avisos.push(aviso.clone());
+            }
+        }
         let (tx, rx) = channel();
         let pedido_de_abertura = PedidoDeAbertura {
             projeto: self.pedido.projeto.clone(),
@@ -1585,11 +1602,21 @@ impl<'a> Suite<'a> {
     ) -> ResultadoDaSuite {
         let canal = self.pedido.modo == ModoDeAutenticacao::EnderecoEChave
             && self.pedido.perfil.credencial_pelo_canal();
+        // O registro documenta o modelo como parte do ambiente medido —
+        // só quando ele foi de fato aplicado (mecanismo medido do modo);
+        // um pino silenciado não é registrado como se tivesse valido.
+        let modelo_aplicado = match self.pedido.perfil.modelo_para(self.pedido.modo) {
+            squad_adapters::modelo::MecanismoDeModelo::Variavel { .. } => {
+                self.pedido.modelo.clone()
+            }
+            squad_adapters::modelo::MecanismoDeModelo::NaoMedido => None,
+        };
         let registro = Registro {
             harness: self.pedido.harness.como_str().to_string(),
             versao: versao.clone().unwrap_or_else(|| "desconhecida".to_string()),
             data: self.pedido.data.clone(),
             modo_de_autenticacao: nome_do_modo(self.pedido.modo).to_string(),
+            modelo: modelo_aplicado,
             condicoes_canal: canal.then(|| {
                 let ok = |id: &str| {
                     self.itens
@@ -1611,6 +1638,7 @@ impl<'a> Suite<'a> {
             versao_lida: versao,
             completa,
             denegacoes_do_proxy: self.denegacoes_do_proxy.clone(),
+            avisos: self.avisos.clone(),
         }
     }
 }
