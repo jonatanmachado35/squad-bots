@@ -65,6 +65,7 @@ fn registro_do_canal() -> Registro {
         versao: "0.0.0".to_string(),
         data: "2026-12-28".to_string(),
         modo_de_autenticacao: "endereco-e-chave".to_string(),
+        modelo: None,
         condicoes_canal: Some(CondicoesDoCanal {
             sentinela_ausente_do_ambiente: true,
             authenticate_nao_persistido: true,
@@ -91,6 +92,7 @@ fn repro1_registro_de_login_nao_libera_versao_do_canal() {
         versao: "0.0.0".to_string(),
         data: "2026-12-28".to_string(),
         modo_de_autenticacao: "login-oficial".to_string(),
+        modelo: None,
         condicoes_canal: None,
         itens: itens_exigidos(&perfil, ModoDeAutenticacao::LoginOficial)
             .into_iter()

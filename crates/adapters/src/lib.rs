@@ -33,6 +33,9 @@
 //! - [`credencial`]: entrega da credencial pelo mecanismo do perfil
 //!   (SD-08): variáveis de ambiente ou canal do protocolo, com falha
 //!   antes de subir o processo (TSR 7.2 item 3, CA60).
+//! - [`modelo`]: o pino de modelo do projeto, entregue pelo mecanismo
+//!   medido do perfil (hoje `ANTHROPIC_MODEL` no Claude Code endereço e
+//!   chave); nos modos sem mecanismo o campo é silenciado com aviso.
 //! - [`sessao_macos`]: a montagem da sessão sob demanda no macOS
 //!   (SD-10, T-15): compõe as conferências reais da spec 3.1 e o
 //!   [`acp::cliente::ClienteAcp`] sobre o processo isolado — usada pela
@@ -46,6 +49,7 @@ pub mod credencial;
 pub mod git_local;
 pub mod harness;
 pub mod isolamento;
+pub mod modelo;
 pub mod processo;
 pub mod projeto;
 pub mod proxy;

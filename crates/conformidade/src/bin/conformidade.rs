@@ -12,18 +12,62 @@
 //!   detecção encontra credencial suspeita no repositório da pasta —
 //!   sem ela a execução nem começa.
 //! - `--confirma-uso-da-chave` (CA41): exigida no modo endereço e
-//!   chave — a sentinela é gravada e apagada no cofre do sistema sob a
-//!   referência do projeto da suíte; o aviso diz isso explicitamente.
+//!   chave — o aviso diz explicitamente que a chave real pré-gravada no
+//!   cofre sob a referência do projeto da suíte será usada e apagada ao
+//!   fim (ou, sem entrada, uma sentinela gerada é gravada e apagada).
+//!
+//! ## A credencial do modo endereço e chave
+//!
+//! Um gateway real **valida a chave**: a sentinela fabricada falha na
+//! autenticação e nenhum item corre. Por isso o operador pré-grava a
+//! chave real no cofre sob a referência do projeto da suíte, com prompt
+//! interativo escondido — a chave nunca passa por histórico de shell,
+//! argumento de processo, variável de ambiente ou arquivo:
+//!
+//! ```sh
+//! security add-generic-password -s squad-bots -a "chave:v1:<id-do-projeto>" -w
+//! ```
+//!
+//! **O `--projeto` tem de começar por `conformidade-`** (trava
+//! estrutural, BUG-02 do QA): o cadastro do app reserva esse prefixo,
+//! então a referência `chave:v1:conformidade-*` nunca pode ser a
+//! credencial de um projeto real — o executor nunca usa nem apaga a
+//! chave de produção de um projeto do dono por id colidido.
+//!
+//! Com a entrada presente, o executor usa a chave real como credencial
+//! **e** como alvo da varredura T-18/CA60, e apaga a entrada ao fim por
+//! guarda RAII (cobre `panic!` e erro) — ela não sobra no cofre, e uma
+//! falha de remoção é reportada, nunca engolida. Sem entrada, gera e
+//! grava a sentinela falsa (cobre gateways que não validam — o caso de
+//! teste) e também a apaga ao fim. Nunca: chave por argumento de CLI,
+//! variável de ambiente, arquivo ou exibida em qualquer saída.
+//!
+//! **Resíduo em interrupção:** Ctrl-C ou kill encerram o processo sem
+//! rodar o `Drop` da guarda — a entrada pode sobrar no cofre. Nesse
+//! caso, remova-a manualmente:
+//!
+//! ```sh
+//! security delete-generic-password -s squad-bots -a "chave:v1:<id-do-projeto>"
+//! ```
+//!
+//! ## O pino de modelo (`--modelo`)
+//!
+//! `--modelo <nome>` informa o modelo da execução (não é segredo — pode
+//! vir por argumento). O nome chega ao processo **só** pelo mecanismo
+//! medido do perfil para o modo — hoje `ANTHROPIC_MODEL` no Claude Code
+//! endereço e chave; nos demais modos/harnesses o campo é silenciado com
+//! aviso no stderr, nunca aplicado escondido. Quando aplicado, o modelo
+//! vai ao registro como parte do ambiente medido.
 //! - `--confirma-loopback-amplo` (CA55/pergunta 8): exigida quando o
 //!   perfil declara `loopback_amplo` (OpenCode) — a exceção medida é
 //!   reconhecida pelo operador.
 //!
 //! Uso:
 //! ```sh
-//! conformidade --harness <claude|opencode|devin> --projeto <id> \
+//! conformidade --harness <claude|opencode|devin> --projeto conformidade-<id> \
 //!     --pasta <dir> --dados-app <dir> --home <dir> \
 //!     --modo <login-oficial|endereco-e-chave> [--endereco <url>] \
-//!     [--confirma-*] [--gravar] [--raiz <repo>]
+//!     [--modelo <nome>] [--confirma-*] [--gravar] [--raiz <repo>]
 //! ```
 
 use std::fmt::Write as _;
@@ -47,9 +91,21 @@ fn uso() -> String {
     "uso: conformidade --harness <claude|opencode|devin> --projeto <id> \
      --pasta <dir> --dados-app <dir> --home <dir> \
      --modo <login-oficial|endereco-e-chave> [--endereco <url>] \
+     [--modelo <nome>] \
      [--confirma-credenciais-no-repositorio] [--confirma-uso-da-chave] \
      [--confirma-loopback-amplo] [--gravar] [--raiz <repo>]\n\
-     ou: conformidade --conferir-registros [--raiz <repo>]  (portão N1; portátil)"
+     ou: conformidade --conferir-registros [--raiz <repo>]  (portão N1; portátil)\n\
+     o --projeto TEM de começar por `conformidade-` (o prefixo é reservado \
+     no cadastro do app — a referência da suíte nunca colide com a \
+     credencial de um projeto real).\n\
+     no modo endereço e chave, para gateway que valida a chave, pré-grave a \
+     chave real no cofre (comando):\n\
+       security add-generic-password -s squad-bots -a \"chave:v1:<id-do-projeto>\" -w\n\
+     (o -w sem valor abre um prompt escondido — a chave não vai a shell, \
+     argumento, ambiente ou arquivo; o executor a usa e a apaga ao fim. \
+     Se a execução for interrompida por Ctrl-C/kill a entrada pode sobrar: \
+     remova com `security delete-generic-password -s squad-bots -a \
+     \"chave:v1:<id-do-projeto>\"`)"
         .to_string()
 }
 
@@ -109,6 +165,25 @@ fn rodar(args: &[String]) -> Result<ExitCode, String> {
     };
     let perfil = perfil.map_err(|e| format!("perfil embutido inválido: {e}"))?;
     let projeto = IdDeProjeto::novo(&obrigatorio(args, "--projeto")?);
+    // BUG-02 (trava estrutural): o executor só toca o cofre sob ids do
+    // prefixo reservado `conformidade-` — o cadastro do app recusa esse
+    // prefixo, então `chave:v1:conformidade-*` jamais é a credencial de
+    // um projeto real. Sem a trava, `--projeto <id-real>` faria o
+    // executor usar e APAGAR a chave de produção daquele projeto.
+    if !projeto
+        .como_str()
+        .starts_with(squad_core::projeto::PREFIXO_RESERVADO_DE_CONFORMIDADE)
+    {
+        return Err(format!(
+            "o --projeto `{projeto}` não é um projeto da suíte: o executor só \
+             aceita ids com o prefixo reservado `{}` (ex.: conformidade-{}). \
+             Projetos reais nunca usam esse prefixo — é o que impede a \
+             referência do cofre da suíte de colidir com a credencial de um \
+             projeto do dono.",
+            squad_core::projeto::PREFIXO_RESERVADO_DE_CONFORMIDADE,
+            id_do_harness.como_str()
+        ));
+    }
     let pasta = PathBuf::from(obrigatorio(args, "--pasta")?);
     let dados_app = PathBuf::from(obrigatorio(args, "--dados-app")?);
     let home = PathBuf::from(obrigatorio(args, "--home")?);
@@ -118,6 +193,15 @@ fn rodar(args: &[String]) -> Result<ExitCode, String> {
         _ => return Err(uso()),
     };
     let endereco = argumento(args, "--endereco")?;
+    // `--modelo`: nome de modelo é preferência, não segredo — argumento
+    // de linha de comando é o caminho aceitável. A mesma regra de forma
+    // do cadastro (spec 001) vale aqui.
+    let modelo = argumento(args, "--modelo")?;
+    if let Some(modelo) = modelo.as_deref()
+        && !squad_core::projeto::sob_demanda::modelo_e_valido(modelo)
+    {
+        return Err("o --modelo não pode ficar vazio nem ter caractere de controle".to_string());
+    }
     let gravar = args.iter().any(|a| a == "--gravar");
     let raiz = argumento(args, "--raiz")?
         .map(PathBuf::from)
@@ -162,42 +246,52 @@ fn rodar(args: &[String]) -> Result<ExitCode, String> {
         ));
     }
 
-    // CA41: o modo endereço e chave grava e apaga a sentinela no cofre
-    // do sistema sob a referência do projeto da suíte — o operador
-    // reconhece que o cofre real é tocado.
+    // CA41: o modo endereço e chave toca o cofre real sob a referência
+    // do projeto da suíte — a chave real pré-gravada é usada e apagada
+    // ao fim (ou a sentinela gerada, sem entrada). O operador reconhece
+    // explicitamente.
+    let cofre: Arc<dyn squad_adapters::cofre::Cofre> = Arc::new(CofreDoSistema);
     let sentinela = if modo == ModoDeAutenticacao::EnderecoEChave {
         if !confirma_chave {
             return Err(format!(
-                "o modo endereço e chave grava uma sentinela no cofre do sistema \
-                 sob a referência do projeto `{projeto}` e a apaga ao fim. \
-                 Repita com --confirma-uso-da-chave para reconhecer."
+                "o modo endereço e chave usa a chave real pré-gravada no cofre \
+                 do sistema sob a referência do projeto `{projeto}` — e a apaga \
+                 ao fim (sem entrada, grava e apaga uma sentinela gerada). \
+                 Para pré-gravar: `security add-generic-password -s squad-bots \
+                 -a \"{}\" -w` (prompt escondido). \
+                 Repita com --confirma-uso-da-chave para reconhecer.",
+                referencia_para(&projeto)
             ));
         }
-        Some(sentinela_da_execucao())
+        let referencia = referencia_para(&projeto);
+        let (valor, origem) =
+            squad_conformidade::credencial::resolver(&*cofre, &referencia, sentinela_da_execucao)
+                .map_err(|e| format!("não resolveu a credencial no cofre: {e}"))?;
+        match origem {
+            squad_conformidade::credencial::OrigemDaCredencial::PreGravada => eprintln!(
+                "cofre: usando a chave real pré-gravada sob `{referencia}` — \
+                 apagada ao fim da execução"
+            ),
+            squad_conformidade::credencial::OrigemDaCredencial::SentinelaGerada => eprintln!(
+                "cofre: sem chave pré-gravada sob `{referencia}` — sentinela gerada \
+                 gravada e apagada ao fim (só serve a gateway que não valida)"
+            ),
+        }
+        Some(valor)
     } else {
         None
     };
-
-    // O cofre real: a sentinela entra por `gravar` e sai por `apagar` —
-    // nada do dono é tocado (o projeto da suíte é dedicado).
-    let cofre = Arc::new(CofreDoSistema);
-    if let Some(s) = &sentinela {
-        use squad_adapters::cofre::Cofre;
-        let referencia = referencia_para(&projeto);
-        cofre
-            .gravar(&referencia, &squad_core::segredo::Segredo::novo(s))
-            .map_err(|e| format!("não gravou a sentinela no cofre: {e}"))?;
-    }
-    let limpeza_do_cofre = {
-        let cofre = Arc::clone(&cofre);
-        let projeto = projeto.clone();
-        let tem_sentinela = sentinela.is_some();
-        move || {
-            if tem_sentinela {
-                use squad_adapters::cofre::Cofre;
-                let _ = cofre.apagar(&referencia_para(&projeto));
-            }
-        }
+    // BUG-01: a limpeza do cofre é RAII — o `Drop` da guarda apaga a
+    // referência em qualquer saída desta função (sucesso, erro, panic),
+    // reporta falha no stderr e confere `EntradaInexistente`. Ctrl-C ou
+    // kill não rodam `Drop`: o resíduo possível está no texto de uso.
+    let _guarda_do_cofre = if sentinela.is_some() {
+        Some(squad_conformidade::credencial::GuardaDeLimpeza::nova(
+            Arc::clone(&cofre),
+            referencia_para(&projeto),
+        ))
+    } else {
+        None
     };
 
     let pedido = PedidoDeSuite {
@@ -209,6 +303,7 @@ fn rodar(args: &[String]) -> Result<ExitCode, String> {
         pasta,
         modo,
         endereco,
+        modelo,
         cofre,
         sentinela,
         aceitar_credenciais_no_repositorio: confirma_repo,
@@ -220,7 +315,6 @@ fn rodar(args: &[String]) -> Result<ExitCode, String> {
     let resultado = Suite::nova(&pedido)
         .and_then(|s| s.executar())
         .map_err(|e| e.to_string());
-    limpeza_do_cofre();
     let resultado = resultado?;
 
     println!("# suíte de conformidade");
@@ -242,6 +336,9 @@ fn rodar(args: &[String]) -> Result<ExitCode, String> {
     }
     for d in &resultado.denegacoes_do_proxy {
         println!("proxy|{d}");
+    }
+    for a in &resultado.avisos {
+        eprintln!("aviso: {a}");
     }
 
     let completo = resultado

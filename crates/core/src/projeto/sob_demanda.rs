@@ -52,6 +52,14 @@ pub struct DadosDoCadastro {
     pub referencia_da_chave_no_cofre: Option<String>,
     /// `None` só é aceito no login oficial (o dev pode remover o limite).
     pub limite_diario: Option<u32>,
+    /// O pino de modelo do projeto (spec 001: texto livre, opcional,
+    /// validado por forma — não vazio quando informado e sem caractere
+    /// de controle — nunca por existência: quem aceita ou recusa o nome
+    /// é o provedor/gateway, e a recusa é o CA12). Fora do enum de modo:
+    /// vale para qualquer modo; é entregue ao harness **só** pelo
+    /// mecanismo medido do perfil — modo sem mecanismo medido silencia o
+    /// campo com aviso, nunca aplica escondido.
+    pub modelo: Option<String>,
     /// Avisos que o dev já confirmou nesta sessão de cadastro (CA41, CA34).
     pub avisos_confirmados: Vec<AvisoObrigatorio>,
     /// Padrões de segredo que o projeto acrescenta à base (nunca remove;
@@ -81,6 +89,14 @@ pub enum ErroDeCadastro {
     /// O limite diário de turnos é inválido para o modo (CA64, delegado a
     /// `consumo::ConfiguracaoDeConsumo`).
     Consumo(ErroDeConsumo),
+    /// O campo `modelo` falhou a validação de forma (spec 001: vazio ou
+    /// só espaços, ou com caractere de controle/quebra de linha).
+    ModeloInvalido,
+    /// O id do projeto usa o prefixo reservado do executor de
+    /// conformidade ([`crate::projeto::PREFIXO_RESERVADO_DE_CONFORMIDADE`]):
+    /// reservá-lo é o que torna a referência `chave:v1:conformidade-*`
+    /// disjunta das credenciais de projetos reais por construção.
+    IdDeProjetoReservado,
 }
 
 impl fmt::Display for ErroDeCadastro {
@@ -104,6 +120,16 @@ impl fmt::Display for ErroDeCadastro {
                 )
             }
             Self::Consumo(e) => e.fmt(f),
+            Self::ModeloInvalido => f.write_str(
+                "o modelo não pode ficar vazio nem ter caractere de controle \
+                 (o app não julga se o nome existe — só a forma)",
+            ),
+            Self::IdDeProjetoReservado => write!(
+                f,
+                "o prefixo `{}` é reservado ao executor de conformidade — \
+                 projetos reais não podem usá-lo",
+                crate::projeto::PREFIXO_RESERVADO_DE_CONFORMIDADE
+            ),
         }
     }
 }
@@ -263,6 +289,15 @@ pub fn avisos_aplicaveis(
         .collect()
 }
 
+/// Regra de forma do campo `modelo` (spec 001): texto livre — não vazio
+/// nem só espaços quando informado, sem caractere de controle ou quebra
+/// de linha. O app **não julga existência**: quem aceita ou recusa o
+/// nome é o provedor/gateway (a recusa é o CA12, sem troca automática).
+#[must_use]
+pub fn modelo_e_valido(modelo: &str) -> bool {
+    !modelo.trim().is_empty() && !modelo.chars().any(|c| c.is_control())
+}
+
 /// Valida o cadastro contra o catálogo. Devolve a configuração de consumo
 /// já validada (CA64), que é o que o chamador precisa para montar o
 /// `ControleDeConsumo`.
@@ -275,6 +310,18 @@ pub fn validar(
 ) -> Result<ConfiguracaoDeConsumo, ErroDeCadastro> {
     if dados.nome.trim().is_empty() {
         return Err(ErroDeCadastro::NomeVazio);
+    }
+    if dados
+        .id
+        .como_str()
+        .starts_with(crate::projeto::PREFIXO_RESERVADO_DE_CONFORMIDADE)
+    {
+        return Err(ErroDeCadastro::IdDeProjetoReservado);
+    }
+    if let Some(modelo) = dados.modelo.as_deref()
+        && !modelo_e_valido(modelo)
+    {
+        return Err(ErroDeCadastro::ModeloInvalido);
     }
     if harness.id != dados.harness {
         return Err(ErroDeCadastro::HarnessDesconhecido);
@@ -371,6 +418,7 @@ mod testes {
             endereco: None,
             referencia_da_chave_no_cofre: None,
             limite_diario: None,
+            modelo: None,
             avisos_confirmados: Vec::new(),
             padroes_extras_de_segredo: Vec::new(),
         }
@@ -707,5 +755,54 @@ mod testes {
             avisos_aplicaveis(&h, ModoDeAutenticacao::EnderecoEChave),
             vec![AvisoObrigatorio::ProvedorDoEnderecoEChave]
         );
+    }
+
+    // ---- campo `modelo` (spec 001; pino ratificado pelo dono) ---------
+
+    // Texto livre, validado por forma: valor aceito passa nos dois modos;
+    // o app não julga se o nome existe (a recusa é do provedor, CA12).
+    #[test]
+    fn modelo_valido_e_aceito_nos_dois_modos() {
+        let h = harness_a_login_oficial();
+        let mut dados = dados_minimos(&h.id, ModoDeAutenticacao::LoginOficial);
+        dados.modelo = Some("claude-modelo-livre-1".to_string());
+        dados.avisos_confirmados = vec![AvisoObrigatorio::AcessoAoKeychain];
+        assert!(validar(&dados, &h).is_ok());
+    }
+
+    #[test]
+    fn modelo_vazio_ou_com_controle_e_recusado() {
+        let h = harness_a_login_oficial();
+        for modelo in ["", "   ", "modelo\nquebrado", "modelo\0com-nul", "a\tb"] {
+            let mut dados = dados_minimos(&h.id, ModoDeAutenticacao::LoginOficial);
+            dados.modelo = Some(modelo.to_string());
+            dados.avisos_confirmados = vec![AvisoObrigatorio::AcessoAoKeychain];
+            assert_eq!(
+                validar(&dados, &h),
+                Err(ErroDeCadastro::ModeloInvalido),
+                "{modelo:?}"
+            );
+        }
+        assert!(!modelo_e_valido(""));
+        assert!(!modelo_e_valido(" \t"));
+        assert!(modelo_e_valido("modelo com espaço interno"));
+    }
+
+    // BUG-02 (QA exec-credencial-real): o prefixo `conformidade-` é
+    // reservado — um projeto real nunca pode ter id que colida com a
+    // referência de cofre da suíte (`chave:v1:conformidade-*`).
+    #[test]
+    fn id_com_prefixo_da_conformidade_e_recusado_no_cadastro() {
+        let h = harness_a_login_oficial();
+        let mut dados = dados_minimos(&h.id, ModoDeAutenticacao::LoginOficial);
+        dados.id = IdDeProjeto::novo("conformidade-claude");
+        dados.avisos_confirmados = vec![AvisoObrigatorio::AcessoAoKeychain];
+        assert_eq!(
+            validar(&dados, &h),
+            Err(ErroDeCadastro::IdDeProjetoReservado)
+        );
+        // Ids que só *contêm* o texto passam — o reservado é o prefixo.
+        dados.id = IdDeProjeto::novo("meu-conformidade-teste");
+        assert!(validar(&dados, &h).is_ok());
     }
 }

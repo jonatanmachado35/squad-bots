@@ -25,6 +25,8 @@
 //!
 //! - [`suite`]: a suíte do CA62 — itens por harness/versão/modo, cada um
 //!   com `passa`/`falha`/`nao_aplicavel` e observação.
+//! - [`credencial`]: como a credencial da execução é resolvida — a chave
+//!   real pré-gravada pelo operador, ou a sentinela gerada.
 //! - [`recorde`]: o recorde pass-through do T-18 — encaminha TCP entre
 //!   o harness e o gateway contando a sentinela que passa.
 //! - [`registro`]: o formato do registro de conformidade (T-16) —
@@ -35,6 +37,8 @@
 //! registros (CI e `portao.sh`) roda em qualquer sistema; a execução da
 //! suíte é peça do macOS, como a sessão que ela mede.
 
+#[cfg(target_os = "macos")]
+pub mod credencial;
 pub mod recorde;
 pub mod registro;
 #[cfg(target_os = "macos")]

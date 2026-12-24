@@ -56,6 +56,18 @@ pub fn perfil_de_claude_code() -> Result<PerfilDeHarness, ErroDoPerfilDeHarness>
         entrega_da_credencial: MecanismoDeEntrega::CanalDoProtocolo {
             cabecalho: CabecalhoDaChave::BearerToken,
         },
+        // Pino de modelo (decisão ratificada pelo dono): medido só no
+        // modo endereço e chave — a variável `ANTHROPIC_MODEL` carrega o
+        // nome no `claude` através do `claude-agent-acp` (medido contra
+        // ouvinte local; o `"model"` do `settings.json` é a volta se a
+        // variável um dia não atravessar). O pino existe porque o harness
+        // pede `claude-opus-5-5` por padrão, que o gateway do dono não
+        // resolve. No login oficial nenhum mecanismo foi medido: o campo
+        // é silenciado com aviso, nunca aplicado escondido.
+        modelo_no_login_oficial: crate::modelo::MecanismoDeModelo::NaoMedido,
+        modelo_no_endereco_e_chave: crate::modelo::MecanismoDeModelo::Variavel {
+            nome: "ANTHROPIC_MODEL".to_string(),
+        },
         // Item 5, login oficial: só `api.anthropic.com` — o único
         // destino com evidência para o produto.
         //

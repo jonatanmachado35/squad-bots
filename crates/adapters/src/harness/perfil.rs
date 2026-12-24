@@ -36,6 +36,7 @@ use squad_core::projeto::ModoDeAutenticacao;
 use squad_core::sessao::CategoriaDeModo;
 
 use crate::credencial::MecanismoDeEntrega;
+use crate::modelo::MecanismoDeModelo;
 use crate::proxy::lista::RegraDeDestino;
 
 /// Item 9 do TSR 7.2: como o harness confirma o modo fixado.
@@ -259,6 +260,14 @@ pub struct PerfilDeHarness {
     /// Item 3: como a credencial é entregue no modo endereço e chave.
     /// `NaoMedido` deixa o modo indisponível (TSR 7.8, R8).
     pub entrega_da_credencial: MecanismoDeEntrega,
+    /// Pino de modelo no modo login oficial: como o `modelo` do cadastro
+    /// chega ao processo. `NaoMedido` silencia o campo com aviso (é
+    /// preferência, não credencial — nunca aplicado escondido).
+    pub modelo_no_login_oficial: MecanismoDeModelo,
+    /// Pino de modelo no modo endereço e chave. Medido hoje: o Claude
+    /// Code aceita `ANTHROPIC_MODEL` no ambiente, que atravessa o
+    /// `claude-agent-acp` até o campo `model` da requisição.
+    pub modelo_no_endereco_e_chave: MecanismoDeModelo,
     /// Item 5, rede do modo login oficial.
     pub rede_do_login_oficial: RedeMedida,
     /// Item 5, rede do modo endereço e chave (o destino cadastrado entra
@@ -361,6 +370,15 @@ impl PerfilDeHarness {
             &self.home_no_endereco_e_chave,
             modo,
         )
+    }
+
+    /// O mecanismo de pino de modelo para o `modo` de autenticação.
+    #[must_use]
+    pub fn modelo_para(&self, modo: ModoDeAutenticacao) -> &MecanismoDeModelo {
+        match modo {
+            ModoDeAutenticacao::LoginOficial => &self.modelo_no_login_oficial,
+            ModoDeAutenticacao::EnderecoEChave => &self.modelo_no_endereco_e_chave,
+        }
     }
 
     /// A rede para o `modo` de autenticação (item 5).
@@ -472,6 +490,8 @@ mod testes {
             home_no_login_oficial: HomeDoPerfil::HomeProprio,
             home_no_endereco_e_chave: HomeDoPerfil::HomeProprio,
             entrega_da_credencial: MecanismoDeEntrega::NaoMedido,
+            modelo_no_login_oficial: MecanismoDeModelo::NaoMedido,
+            modelo_no_endereco_e_chave: MecanismoDeModelo::NaoMedido,
             rede_do_login_oficial: RedeMedida::default(),
             rede_do_endereco_e_chave: RedeMedida::default(),
             leitura_de_sistema: Vec::new(),

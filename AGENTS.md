@@ -104,6 +104,19 @@ Situação em 2026-12-23:
   endereço e chave em loopback e remoto, Devin login oficial, OpenCode com medição do
   login, Claude Code login oficial para o CA59) e então SD-11 (roteiro do CA56 na máquina
   do dono — a variante "OpenCode sem ask" mora no `squad_conformidade`). Depois SD-14.
+- **Preparação da execução (PR desta entrega):** medições no gateway real do dono
+  (9router em loopback) que mudaram o desenho antes da primeira execução — (a) o gateway
+  valida chaves, então o executor passa a usar a chave real pré-gravada no cofre pelo
+  operador, como credencial e alvo da varredura, com limpeza RAII e o prefixo
+  `conformidade-` reservado por construção (executor exige, cadastro recusa, leitura do
+  `projeto.toml` revalida); (b) o claude pede `claude-opus-5-5` por padrão, inexistente
+  no gateway — a condição da pergunta 14 da spec 002 cumpriu-se, e o cadastro ganha o
+  campo `modelo` opcional injetado por `ANTHROPIC_MODEL` (mecanismo medido: atravessa o
+  adaptador real 0.115.1, provado contra ouvinte local sem tokens), silenciado com aviso
+  nos modos sem mecanismo. Fatos do 9router: os modelos utilizáveis são os `cc/`-prefixados
+  (`cc/claude-haiku-4-5-20251001` respondeu em sonda de 1 token); os nomes sem prefixo
+  caem num provider sem credenciais. A chave do gateway NÃO é gravada em lugar nenhum do
+  repositório ou da memória — entra no cofre pelo operador na hora da execução.
 - **Bloqueadas:** SD-12 e SD-13 (interface), até existir o design das telas do sob demanda
   (pergunta 16 da spec 002); o `DESIGN.md` e a pasta `design/` são de outra sessão.
 - **Parada:** fatia 1 (devops vigilante), até o dono decidir onde a esteira-cobaia roda (spec

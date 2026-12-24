@@ -119,6 +119,7 @@ fn pedido_ex(
         pasta: pasta.caminho().join("projeto"),
         modo,
         endereco: None,
+        modelo: None,
         cofre,
         sentinela,
         aceitar_credenciais_no_repositorio: false,
@@ -417,6 +418,7 @@ fn montar_para_conformidade_abre_o_que_o_produto_fecha() {
         home_do_dev: tmp.caminho().join("home-do-dev"),
         modo: ModoDeAutenticacao::LoginOficial,
         endereco: None,
+        modelo: None,
         cofre: Arc::new(CofreEmMemoria::novo()),
         aceitar_credenciais_no_repositorio: false,
     };

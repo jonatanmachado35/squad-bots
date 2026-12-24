@@ -62,6 +62,17 @@ pub enum ErroDeConfiguracao {
         campo: CampoDeId,
         motivo: ErroDeSegmentoDeId,
     },
+    /// O campo `id` do arquivo usa o prefixo reservado da suíte de
+    /// conformidade (GAP-01): o cadastro recusa esse prefixo
+    /// (`ErroDeCadastro::IdDeProjetoReservado`), e a leitura recusa igual
+    /// — um TOML editado à mão não pode criar projeto cuja referência
+    /// `chave:v1:conformidade-*` colida com as credenciais da suíte.
+    IdReservado,
+    /// O campo `modelo` do arquivo falhou a validação de forma do
+    /// cadastro (spec 001: vazio ou só espaços, ou com caractere de
+    /// controle/quebra de linha). Mesma regra do `validar` — a leitura
+    /// não carrega o que a escrita recusaria.
+    ModeloInvalido,
 }
 
 impl fmt::Display for ErroDeConfiguracao {
@@ -74,6 +85,16 @@ impl fmt::Display for ErroDeConfiguracao {
             Self::IdInvalido { campo, motivo } => {
                 write!(f, "campo `{campo}` do projeto.toml inválido: {motivo}")
             }
+            Self::IdReservado => write!(
+                f,
+                "campo `id` do projeto.toml usa o prefixo reservado `{}` \
+                 (reservado à suíte de conformidade; o cadastro recusa)",
+                squad_core::projeto::PREFIXO_RESERVADO_DE_CONFORMIDADE
+            ),
+            Self::ModeloInvalido => f.write_str(
+                "campo `modelo` do projeto.toml inválido: vazio, só espaços \
+                 ou com caractere de controle/quebra de linha",
+            ),
         }
     }
 }
@@ -84,7 +105,10 @@ impl std::error::Error for ErroDeConfiguracao {
             Self::Io { fonte, .. } => Some(fonte),
             Self::FormatoInvalido(e) => Some(e),
             Self::Serializacao(e) => Some(e),
-            Self::CaminhoNaoUtf8 | Self::IdInvalido { .. } => None,
+            Self::CaminhoNaoUtf8
+            | Self::IdInvalido { .. }
+            | Self::IdReservado
+            | Self::ModeloInvalido => None,
         }
     }
 }
@@ -158,6 +182,10 @@ struct ProjetoToml {
     referencia_da_chave_no_cofre: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     limite_diario_turnos: Option<u32>,
+    /// O pino de modelo (spec 001: texto livre, opcional — nunca o nome
+    /// da variável nem da opção, que são propriedade do adaptador).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    modelo: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     avisos_confirmados: Vec<AvisoObrigatorioToml>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -179,6 +207,7 @@ fn para_toml(dados: &DadosDoCadastro) -> Result<ProjetoToml, ErroDeConfiguracao>
         endereco: dados.endereco.clone(),
         referencia_da_chave_no_cofre: dados.referencia_da_chave_no_cofre.clone(),
         limite_diario_turnos: dados.limite_diario,
+        modelo: dados.modelo.clone(),
         avisos_confirmados: dados
             .avisos_confirmados
             .iter()
@@ -203,6 +232,20 @@ fn de_toml(t: ProjetoToml) -> Result<DadosDoCadastro, ErroDeConfiguracao> {
         campo: CampoDeId::Harness,
         motivo,
     })?;
+    // GAP-01: a leitura reaplica as invariantes do cadastro que não
+    // dependem do catálogo — um TOML editado à mão não carrega o que a
+    // escrita recusaria. Falha fechada NESTE projeto (`Err` por arquivo):
+    // um projeto inválido não derruba a leitura dos demais.
+    if t.id
+        .starts_with(squad_core::projeto::PREFIXO_RESERVADO_DE_CONFORMIDADE)
+    {
+        return Err(ErroDeConfiguracao::IdReservado);
+    }
+    if let Some(modelo) = t.modelo.as_deref()
+        && !squad_core::projeto::sob_demanda::modelo_e_valido(modelo)
+    {
+        return Err(ErroDeConfiguracao::ModeloInvalido);
+    }
     Ok(DadosDoCadastro {
         nome: t.nome,
         id: IdDeProjeto::novo(t.id),
@@ -212,6 +255,7 @@ fn de_toml(t: ProjetoToml) -> Result<DadosDoCadastro, ErroDeConfiguracao> {
         endereco: t.endereco,
         referencia_da_chave_no_cofre: t.referencia_da_chave_no_cofre,
         limite_diario: t.limite_diario_turnos,
+        modelo: t.modelo,
         avisos_confirmados: t
             .avisos_confirmados
             .into_iter()
@@ -285,6 +329,7 @@ mod testes {
             endereco: None,
             referencia_da_chave_no_cofre: None,
             limite_diario: None,
+            modelo: None,
             avisos_confirmados: vec![AvisoObrigatorio::AcessoAoKeychain],
             padroes_extras_de_segredo: Vec::new(),
         }
@@ -312,6 +357,7 @@ mod testes {
             endereco: Some("https://exemplo.invalido".to_string()),
             referencia_da_chave_no_cofre: Some("referencia-no-cofre-1".to_string()),
             limite_diario: Some(42),
+            modelo: Some("modelo-pinado-1".to_string()),
             avisos_confirmados: vec![
                 AvisoObrigatorio::ProvedorDoEnderecoEChave,
                 AvisoObrigatorio::LocalhostAmplo,
@@ -407,6 +453,71 @@ modo_de_autenticacao = "login_oficial"
                 ..
             })
         ));
+        let _ = fs::remove_file(&caminho);
+    }
+
+    // GAP-01: um TOML editado à mão com `id` do prefixo reservado da
+    // suíte é recusado na leitura — o cadastro recusa esse prefixo, e a
+    // leitura não pode criar projeto cuja referência no cofre colida com
+    // as credenciais da suíte (invariante central do BUG-02).
+    #[test]
+    fn id_com_prefixo_reservado_no_arquivo_e_recusado() {
+        let caminho = arquivo_temporario("id-reservado");
+        let texto = r#"
+nome = "x"
+id = "conformidade-x"
+pasta_de_trabalho = "/trabalho/x"
+harness = "claude-code"
+modo_de_autenticacao = "login_oficial"
+"#;
+        fs::write(&caminho, texto).expect("escrever texto cru");
+        let erro = ler(&caminho).expect_err("recusa id reservado");
+        assert!(matches!(erro, ErroDeConfiguracao::IdReservado));
+        assert!(erro.to_string().contains("id"), "{erro}");
+        let _ = fs::remove_file(&caminho);
+    }
+
+    // GAP-01: `modelo` com quebra de linha ou caractere de controle
+    // (NUL) é recusado — mesma regra de forma do cadastro (spec 001).
+    #[test]
+    fn modelo_com_controle_no_arquivo_e_recusado() {
+        for (rotulo, modelo_toml) in [
+            ("modelo-quebra", "\"modelo\\npinado\""),
+            ("modelo-nul", "\"modelo\\u0000x\""),
+            ("modelo-vazio", "\"   \""),
+        ] {
+            let caminho = arquivo_temporario(rotulo);
+            let texto = format!(
+                "nome = \"x\"\nid = \"p1\"\npasta_de_trabalho = \"/trabalho/x\"\n\
+                 harness = \"claude-code\"\nmodo_de_autenticacao = \"login_oficial\"\n\
+                 modelo = {modelo_toml}\n"
+            );
+            fs::write(&caminho, texto).expect("escrever texto cru");
+            let erro = ler(&caminho).expect_err("recusa modelo inválido");
+            assert!(
+                matches!(erro, ErroDeConfiguracao::ModeloInvalido),
+                "{rotulo}: {erro:?}"
+            );
+            assert!(erro.to_string().contains("modelo"), "{erro}");
+            let _ = fs::remove_file(&caminho);
+        }
+    }
+
+    // GAP-01 (compatibilidade): `projeto.toml` antigo, sem o campo
+    // `modelo`, continua carregando — o campo é `Option` com default.
+    #[test]
+    fn projeto_antigo_sem_campo_modelo_continua_carregando() {
+        let caminho = arquivo_temporario("antigo");
+        let texto = r#"
+nome = "x"
+id = "p1"
+pasta_de_trabalho = "/trabalho/x"
+harness = "claude-code"
+modo_de_autenticacao = "login_oficial"
+"#;
+        fs::write(&caminho, texto).expect("escrever texto cru");
+        let lido = ler(&caminho).expect("carrega");
+        assert_eq!(lido.modelo, None);
         let _ = fs::remove_file(&caminho);
     }
 

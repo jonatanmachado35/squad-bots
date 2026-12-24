@@ -30,6 +30,10 @@ pub fn perfil_falso() -> PerfilDeHarness {
         entrega_da_credencial: MecanismoDeEntrega::CanalDoProtocolo {
             cabecalho: CabecalhoDaChave::BearerToken,
         },
+        // Sem mecanismo de modelo por padrão: os testes do pino declaram
+        // o deles na cópia que mutam (o perfil é dado).
+        modelo_no_login_oficial: squad_adapters::modelo::MecanismoDeModelo::NaoMedido,
+        modelo_no_endereco_e_chave: squad_adapters::modelo::MecanismoDeModelo::NaoMedido,
         rede_do_login_oficial: RedeMedida::default(),
         rede_do_endereco_e_chave: RedeMedida::default(),
         leitura_de_sistema: Vec::new(),

@@ -21,6 +21,15 @@ pub mod sob_demanda;
 /// ser um vetor de ataque por caminho longo.
 pub const TAMANHO_MAXIMO_DE_SEGMENTO_DE_ID: usize = 64;
 
+/// Prefixo reservado dos ids de projeto do executor de conformidade
+/// (`conformidade-<harness>`). Projetos de verdade nunca podem usá-lo —
+/// a validação do cadastro recusa — então a referência de cofre
+/// `chave:v1:conformidade-*` é **disjunta por construção** das
+/// credenciais dos projetos reais: o executor da suíte só lê, grava e
+/// apaga entradas dedicadas, nunca a chave de produção do dono (BUG-02
+/// do QA da entrega exec-credencial-real).
+pub const PREFIXO_RESERVADO_DE_CONFORMIDADE: &str = "conformidade-";
+
 /// Falha de validação de um segmento de id (`IdDeProjeto`, `IdDeHarness`)
 /// usado como componente de caminho (BUG-05, TSR 7.9: layout por projeto e
 /// por harness). Cada variante nomeia o motivo (CA1).

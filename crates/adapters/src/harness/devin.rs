@@ -47,6 +47,11 @@ pub fn perfil_de_devin() -> Result<PerfilDeHarness, ErroDoPerfilDeHarness> {
         home_no_endereco_e_chave: HomeDoPerfil::HomeProprio,
         // Item 3: endereço e chave não medido no Devin.
         entrega_da_credencial: MecanismoDeEntrega::NaoMedido,
+        // Pino de modelo: nenhum mecanismo medido — e `DEVIN_MODEL` está
+        // no `ambiente_proibido`, então um mecanismo por variável deste
+        // nome nunca pode ser declarado sem revisar o item 13.
+        modelo_no_login_oficial: crate::modelo::MecanismoDeModelo::NaoMedido,
+        modelo_no_endereco_e_chave: crate::modelo::MecanismoDeModelo::NaoMedido,
         // Item 5, login oficial: `api.devin.ai` é o destino que o CLI
         // declara para a API (ajuda do `--base-url`); a conformidade da
         // SD-10 confirma o que o login medido acessa.

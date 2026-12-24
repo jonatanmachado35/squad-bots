@@ -138,6 +138,7 @@ fn sentinela_do_ca60_nao_aparece_em_nenhum_artefato_nem_processo() {
         harness: harness.clone(),
         modo_de_autenticacao: ModoDeAutenticacao::EnderecoEChave,
         endereco: Some("http://127.0.0.1:9".to_string()),
+        modelo: None,
         referencia_da_chave_no_cofre: Some(referencia.clone()),
         limite_diario: Some(10),
         avisos_confirmados: Vec::new(),
