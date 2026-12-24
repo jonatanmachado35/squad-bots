@@ -50,6 +50,23 @@
 //! security delete-generic-password -s squad-bots -a "chave:v1:<id-do-projeto>"
 //! ```
 //!
+//! ## O endereço (`--endereco`) e a prova T-18
+//!
+//! No modo endereço e chave o executor sobe um gravador (recorde)
+//! pass-through em loopback entre o harness e o gateway: ele só conta
+//! quantas vezes a chave passou, sem guardar conteúdo, e é a prova de
+//! que a chave chegou ao gateway.
+//!
+//! - **sem `--endereco`**: o gravador encaminha a um sorvedouro local
+//!   (só serve a gateway que não valida a chave);
+//! - **`--endereco http://` em loopback** (`localhost`, `127.0.0.1`,
+//!   `::1`): o gravador encaminha ao gateway informado e a sessão recebe
+//!   o endereço do gravador (mesmo caminho, query e fragmento);
+//! - **qualquer outro endereço** (remoto, `https://`): nenhum gravador é
+//!   montado, `chave_ate_o_gateway` fica "não aplicável" e o registro
+//!   fica incompleto — o T-18 só vale no loopback; a prova do modo remoto
+//!   aguarda decisão do dono.
+//!
 //! ## O pino de modelo (`--modelo`)
 //!
 //! `--modelo <nome>` informa o modelo da execução (não é segredo — pode
@@ -308,7 +325,6 @@ fn rodar(args: &[String]) -> Result<ExitCode, String> {
         sentinela,
         aceitar_credenciais_no_repositorio: confirma_repo,
         data: data_de_hoje(),
-        destino_do_recorde: None,
         extras_do_falso: Vec::new(),
         driver: DriverDaSuite::Real,
     };

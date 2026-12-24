@@ -14,8 +14,10 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use squad_adapters::cofre::{Cofre, CofreEmMemoria, referencia_para};
@@ -124,7 +126,6 @@ fn pedido_ex(
         sentinela,
         aceitar_credenciais_no_repositorio: false,
         data: "2026-12-28".to_string(),
-        destino_do_recorde: None,
         extras_do_falso,
         driver: DriverDaSuite::Falso,
     }
@@ -442,4 +443,210 @@ fn montar_para_conformidade_abre_o_que_o_produto_fecha() {
     let (tx, _rx) = std::sync::mpsc::channel();
     sessao.abrir(&abertura, tx).expect("abre a sessão");
     let _ = sessao.encerrar();
+}
+
+// --- T-18 no loopback: o gravador entre o harness e o gateway do dono ---
+
+/// Um gateway falso em loopback: aceita várias conexões, grava o que
+/// recebe (só nos testes, com chave sintética) e responde `200`.
+struct GatewayFalso {
+    porta: u16,
+    recebido: Arc<Mutex<Vec<u8>>>,
+}
+
+impl GatewayFalso {
+    fn subir() -> Self {
+        let escuta = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let porta = escuta.local_addr().expect("addr").port();
+        let recebido: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let gravado = Arc::clone(&recebido);
+        std::thread::spawn(move || {
+            while let Ok((mut c, _)) = escuta.accept() {
+                let gravado = Arc::clone(&gravado);
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = c.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        gravado.lock().expect("mutex").extend_from_slice(&buf[..n]);
+                        if buf[..n].contains(&b'\n') {
+                            let _ = c.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+                        }
+                    }
+                });
+            }
+        });
+        Self { porta, recebido }
+    }
+
+    fn recebeu(&self, texto: &str) -> bool {
+        let dados = self.recebido.lock().expect("mutex");
+        String::from_utf8_lossy(&dados).contains(texto)
+    }
+}
+
+/// Pedido do canal com chave sintética no cofre de memória.
+fn pedido_do_canal(tmp: &Temporario, sentinela: &str, endereco: Option<String>) -> PedidoDeSuite {
+    fs::create_dir_all(tmp.caminho().join("projeto")).expect("pasta");
+    let cofre = CofreEmMemoria::novo();
+    cofre
+        .gravar(
+            &referencia_para(&IdDeProjeto::novo("conformidade-falso")),
+            &Segredo::novo(sentinela.to_string()),
+        )
+        .expect("grava a chave sintética");
+    let mut pedido = pedido(
+        tmp,
+        ModoDeAutenticacao::EnderecoEChave,
+        Arc::new(cofre),
+        Some(sentinela.to_string()),
+        perfil_do_falso(),
+    );
+    pedido.endereco = endereco;
+    pedido
+}
+
+/// Porta de um `http://127.0.0.1:<porta>/...` (o que a sessão recebe).
+fn porta_de(endereco: &str) -> u16 {
+    let sem_esquema = endereco.split_once("://").expect("esquema").1;
+    let autoridade = sem_esquema
+        .split(['/', '?', '#'])
+        .next()
+        .expect("autoridade");
+    autoridade
+        .rsplit_once(':')
+        .expect("porta")
+        .1
+        .parse()
+        .expect("porta numérica")
+}
+
+/// A1, A4 e A5: com o endereço do gateway em loopback, a sessão fala com
+/// o gravador (porta própria, caminho preservado), o gravador encaminha,
+/// o gateway recebe a chave e o item passa — o registro fica completo,
+/// sem a chave em lugar nenhum do que a suíte produz.
+#[test]
+fn endereco_em_loopback_monta_o_gravador_e_a_chave_chega_ao_gateway() {
+    let tmp = Temporario::novo("loopback-a1");
+    let gateway = GatewayFalso::subir();
+    let sentinela = format!("SQUAD-SENTINELA-LOOP-{}", std::process::id());
+    let pedido = pedido_do_canal(
+        &tmp,
+        &sentinela,
+        Some(format!("http://127.0.0.1:{}/v1", gateway.porta)),
+    );
+    let suite = Suite::nova(&pedido).expect("sobe o gravador");
+    let da_sessao = suite.endereco_da_sessao().expect("endereço").to_string();
+    let resultado = suite.executar().expect("a suíte executa");
+
+    assert_eq!(
+        resultado_do_item(&resultado, "chave_ate_o_gateway"),
+        Some(ResultadoDeItem::Passa),
+        "{}",
+        item(&resultado, "chave_ate_o_gateway")
+    );
+    assert!(
+        gateway.recebeu(&sentinela),
+        "o gateway falso tem de ter recebido a chave pelo gravador"
+    );
+    assert!(
+        resultado
+            .registro
+            .esta_completo(&pedido.perfil, ModoDeAutenticacao::EnderecoEChave)
+    );
+    // A5: a sessão recebeu a porta do gravador, não a do gateway (e o
+    // Seatbelt só liberava a porta da sessão: a chave só chegou ao
+    // gateway passando pelo gravador).
+    assert_ne!(porta_de(&da_sessao), gateway.porta, "{da_sessao}");
+    assert!(da_sessao.ends_with("/v1"), "{da_sessao}");
+
+    // A4: a chave não está no registro, nas observações, nas denegações
+    // nem no Debug do que a suíte devolve.
+    let markdown = resultado.registro.para_markdown("gravador em loopback");
+    assert!(!markdown.contains(&sentinela), "o registro vaza a chave");
+    for i in &resultado.registro.itens {
+        assert!(
+            !i.observacao.as_deref().unwrap_or("").contains(&sentinela),
+            "observação de `{}` vaza a chave",
+            i.id
+        );
+    }
+    assert!(!format!("{:?}", resultado.registro).contains(&sentinela));
+    assert!(!format!("{:?}", resultado.denegacoes_do_proxy).contains(&sentinela));
+    assert!(!format!("{:?}", resultado.avisos).contains(&sentinela));
+}
+
+/// Remoto ou fora de loopback (A3): nenhum gravador, nenhum DNS, o
+/// endereço segue como o dono informou, o item fica não aplicável com a
+/// observação do motivo e o registro, incompleto.
+#[test]
+fn endereco_remoto_nao_monta_gravador_e_o_item_fica_nao_aplicavel() {
+    for remoto in [
+        "https://gateway.exemplo.invalid/v1",
+        "http://gateway.exemplo.invalid:8080/v1",
+        "https://localhost:8443/v1",
+    ] {
+        let tmp = Temporario::novo("loopback-a3");
+        let pedido = pedido_do_canal(&tmp, "SQUAD-SENTINELA-REMOTO-1", Some(remoto.to_string()));
+        let suite = Suite::nova(&pedido).expect("não resolve nome, não sobe nada");
+        assert_eq!(suite.endereco_da_sessao(), Some(remoto));
+        let resultado = suite.executar().expect("a suíte executa");
+
+        assert_eq!(
+            resultado_do_item(&resultado, "chave_ate_o_gateway"),
+            Some(ResultadoDeItem::NaoAplicavel),
+            "{remoto}: {}",
+            item(&resultado, "chave_ate_o_gateway")
+        );
+        let obs = item(&resultado, "chave_ate_o_gateway");
+        assert!(obs.contains("T-18") && obs.contains("loopback"), "{obs}");
+        assert!(obs.contains("decisão do dono"), "{obs}");
+        assert!(
+            !resultado
+                .registro
+                .esta_completo(&pedido.perfil, ModoDeAutenticacao::EnderecoEChave),
+            "{remoto}: registro sem a prova não pode ficar completo"
+        );
+        assert!(
+            !resultado
+                .registro
+                .para_markdown("remoto")
+                .contains("SQUAD-SENTINELA-REMOTO-1")
+        );
+    }
+}
+
+/// A2: a forma do endereço efetivo — host e porta trocados pelos do
+/// gravador, o resto (caminho, query, fragmento) intacto.
+#[test]
+fn endereco_efetivo_troca_so_o_host_e_a_porta() {
+    let gateway = GatewayFalso::subir();
+    let p = gateway.porta;
+    let casos = [
+        (format!("http://127.0.0.1:{p}/v1"), "/v1"),
+        (
+            format!("http://localhost:{p}/v1/chat?modelo=x"),
+            "/v1/chat?modelo=x",
+        ),
+        (format!("http://LOCALHOST:{p}"), ""),
+        (format!("http://127.0.0.1:{p}/a?b=1#c"), "/a?b=1#c"),
+        // `::1` e sem porta: o destino do gravador só importa ao
+        // encaminhar; a sessão sempre recebe o loopback IPv4 do gravador.
+        (format!("http://[::1]:{p}/v1"), "/v1"),
+        ("http://localhost/v1".to_string(), "/v1"),
+    ];
+    for (endereco, resto) in casos {
+        let tmp = Temporario::novo("loopback-a2");
+        let pedido = pedido_do_canal(&tmp, "SQUAD-SENTINELA-A2", Some(endereco.clone()));
+        let suite = Suite::nova(&pedido).expect("sobe");
+        let efetivo = suite.endereco_da_sessao().expect("endereço");
+        let porta = porta_de(efetivo);
+        assert_eq!(
+            efetivo,
+            format!("http://127.0.0.1:{porta}{resto}"),
+            "de {endereco}"
+        );
+        assert_ne!(porta, p, "de {endereco}");
+    }
 }

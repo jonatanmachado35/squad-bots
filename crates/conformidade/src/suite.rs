@@ -29,7 +29,7 @@
 
 use std::fmt;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -41,6 +41,7 @@ use squad_adapters::sessao_macos::{
     ErroDeMontagem, MontagemDaSessao, SessaoMontada, montar_para_conformidade,
 };
 use squad_core::catalogo::IdDeHarness;
+use squad_core::projeto::sob_demanda::destino_http_de_loopback;
 use squad_core::projeto::{IdDeProjeto, ModoDeAutenticacao};
 use squad_core::sessao::{
     CategoriaDeModo, DecisaoDoPedido, ErroDeSessao, EventoDaSessao, PedidoDeAbertura,
@@ -101,6 +102,8 @@ pub struct PedidoDeSuite {
     pub modo: ModoDeAutenticacao,
     /// Endereço cadastrado (modo endereço e chave). `None` = a suíte
     /// sobe o próprio sorvedouro + recorde para a prova do canal.
+    /// `http://` em loopback = o recorde entra entre o harness e esse
+    /// gateway (T-18); remoto, a prova do canal não se aplica.
     pub endereco: Option<String>,
     /// O pino de modelo desta execução (`--modelo` do executor): entra
     /// no processo pelo mecanismo medido do perfil para o modo; sem
@@ -119,9 +122,6 @@ pub struct PedidoDeSuite {
     pub aceitar_credenciais_no_repositorio: bool,
     /// Data do registro (`AAAA-MM-DD`), decidida pelo executor.
     pub data: String,
-    /// Destino real para o recorde do canal (modo endereço e chave,
-    /// execução real): o gateway cadastrado. `None` = sorvedouro local.
-    pub destino_do_recorde: Option<SocketAddr>,
     /// O motorista dos cenários.
     pub driver: DriverDaSuite,
     /// Flags extra passadas ao `acp_harness_falso` (só driver Falso, só
@@ -379,42 +379,61 @@ pub struct Suite<'a> {
 
 impl<'a> Suite<'a> {
     /// Monta o executor; para o modo endereço e chave com canal sobe o
-    /// sorvedouro + recorde quando nenhum `endereco` veio de fora.
+    /// recorde (T-18) entre o harness e o gateway:
+    ///
+    /// - sem `endereco`: o recorde encaminha a um sorvedouro local;
+    /// - `endereco` `http://` em loopback: o recorde encaminha a esse
+    ///   endereço e a sessão recebe o do recorde, com o mesmo caminho,
+    ///   query e fragmento;
+    /// - qualquer outro `endereco` (remoto, `https://`): nada é montado
+    ///   e o item `chave_ate_o_gateway` fica não aplicável — o T-18 só
+    ///   vale em loopback e a prova do modo remoto aguarda decisão do dono.
     pub fn nova(pedido: &'a PedidoDeSuite) -> Result<Self, ErroDaSuite> {
         let mut endereco_efetivo = pedido.endereco.clone();
         let mut recorde = None;
         if pedido.modo == ModoDeAutenticacao::EnderecoEChave
             && pedido.perfil.credencial_pelo_canal()
-            && pedido.endereco.is_none()
         {
-            // A prova T-18: o sorvedouro recebe o que o harness manda ao
-            // "gateway"; o recorde encaminha e conta a sentinela.
-            let sorvedouro = TcpListener::bind(("127.0.0.1", 0))
-                .map_err(|e| ErroDaSuite(format!("sorvedouro: {e}")))?;
-            let destino = match pedido.destino_do_recorde {
-                Some(d) => d,
-                None => sorvedouro
-                    .local_addr()
-                    .map_err(|e| ErroDaSuite(format!("sorvedouro sem endereço: {e}")))?,
-            };
             let sentinela = pedido.sentinela.clone().unwrap_or_default().into_bytes();
-            let subido = Recorde::subir(destino, sentinela)
-                .map_err(|e| ErroDaSuite(format!("recorde: {e}")))?;
-            let porta = subido.porta();
-            endereco_efetivo = Some(format!("http://127.0.0.1:{porta}"));
-            recorde = Some(subido);
-            // O sorvedouro aceita e descarta numa thread própria.
-            std::thread::spawn(move || {
-                while let Ok((mut c, _)) = sorvedouro.accept() {
-                    let mut buf = [0u8; 4096];
-                    loop {
-                        match c.read(&mut buf) {
-                            Ok(0) | Err(_) => break,
-                            Ok(_) => {}
+            match pedido.endereco.as_deref() {
+                None => {
+                    // O sorvedouro recebe o que o harness manda ao
+                    // "gateway"; o recorde encaminha e conta a sentinela.
+                    let sorvedouro = TcpListener::bind(("127.0.0.1", 0))
+                        .map_err(|e| ErroDaSuite(format!("sorvedouro: {e}")))?;
+                    let destino = sorvedouro
+                        .local_addr()
+                        .map_err(|e| ErroDaSuite(format!("sorvedouro sem endereço: {e}")))?;
+                    let subido = Recorde::subir(destino, sentinela)
+                        .map_err(|e| ErroDaSuite(format!("recorde: {e}")))?;
+                    endereco_efetivo = Some(format!("http://127.0.0.1:{}", subido.porta()));
+                    recorde = Some(subido);
+                    // O sorvedouro aceita e descarta numa thread própria.
+                    std::thread::spawn(move || {
+                        while let Ok((mut c, _)) = sorvedouro.accept() {
+                            let mut buf = [0u8; 4096];
+                            loop {
+                                match c.read(&mut buf) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(_) => {}
+                                }
+                            }
                         }
+                    });
+                }
+                Some(cadastrado) => {
+                    if let Some(loopback) = destino_http_de_loopback(cadastrado) {
+                        let subido = Recorde::subir(loopback.destino, sentinela)
+                            .map_err(|e| ErroDaSuite(format!("recorde: {e}")))?;
+                        endereco_efetivo = Some(format!(
+                            "http://127.0.0.1:{}{}",
+                            subido.porta(),
+                            loopback.resto
+                        ));
+                        recorde = Some(subido);
                     }
                 }
-            });
+            }
         }
         Ok(Self {
             pedido,
@@ -429,6 +448,13 @@ impl<'a> Suite<'a> {
             parada: None,
             avisos: Vec::new(),
         })
+    }
+
+    /// O endereço que as sessões de prova recebem: o cadastrado ou, quando
+    /// o recorde entra no caminho, o do recorde.
+    #[must_use]
+    pub fn endereco_da_sessao(&self) -> Option<&str> {
+        self.endereco_efetivo.as_deref()
     }
 
     /// Os argumentos do processo do falso para um cenário.
@@ -804,7 +830,12 @@ impl<'a> Suite<'a> {
             if let Some(s) = &self.pedido.sentinela {
                 extras.push(s.clone());
             }
-            extras.push("--encaminha-chave".to_string());
+            // O falso só encaminha a chave quando há recorde no caminho:
+            // sem ele (endereço remoto) não há o que provar e conectar ao
+            // endereço cadastrado seria sair da sessão por conta própria.
+            if self.recorde.is_some() {
+                extras.push("--encaminha-chave".to_string());
+            }
             if com_ambiente {
                 extras.push("--ambiente".to_string());
             }
@@ -1518,7 +1549,10 @@ impl<'a> Suite<'a> {
             )),
             None => self.itens.push(nao_aplicavel(
                 itens::CHAVE_ATE_O_GATEWAY,
-                "a prova do canal não montou recorde".to_string(),
+                "o endereço cadastrado não é http:// em loopback: o recorde do T-18 só \
+                 vale no loopback e a prova do modo remoto aguarda decisão do dono — \
+                 o registro fica incompleto"
+                    .to_string(),
             )),
         }
     }

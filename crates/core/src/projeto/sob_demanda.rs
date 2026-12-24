@@ -17,6 +17,7 @@
 //! [`crate::consumo::ConfiguracaoDeConsumo`], que já aplica o CA64).
 
 use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 
 use crate::catalogo::{AvisoObrigatorio, DescricaoDeHarness, IdDeHarness};
@@ -246,6 +247,59 @@ fn validar_endereco(endereco: &str) -> Result<(), ErroDeEndereco> {
         return Err(ErroDeEndereco::HttpForaDeLoopback);
     }
     Ok(())
+}
+
+/// Destino de um endereço `http://` cujo host é de loopback (a mesma
+/// classificação do CA34), resolvido **sem DNS**: o host vira o IP literal
+/// (`localhost` e `127.0.0.1` → `127.0.0.1`, `::1` → `::1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DestinoHttpDeLoopback {
+    /// IP literal de loopback e a porta (80 quando o endereço não a traz).
+    pub destino: SocketAddr,
+    /// O que vem depois da autoridade, intacto: caminho, `?query` e
+    /// `#fragmento` (vazio quando não há). Serve para remontar o endereço
+    /// trocando só o host e a porta.
+    pub resto: String,
+}
+
+/// Classifica o endereço: `Some` só para `http://` (sem credencial
+/// embutida) com host de loopback e porta válida; qualquer outra coisa
+/// (`https://`, host remoto, forma inválida) é `None`. Pura: nenhuma
+/// resolução de nome, nenhum I/O.
+#[must_use]
+pub fn destino_http_de_loopback(endereco: &str) -> Option<DestinoHttpDeLoopback> {
+    let (esquema, resto) = endereco.trim().split_once("://")?;
+    if !esquema.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let fim_autoridade = resto.find(['/', '?', '#']).unwrap_or(resto.len());
+    let (autoridade, depois) = resto.split_at(fim_autoridade);
+    if autoridade.contains('@') {
+        return None;
+    }
+    let host = extrair_host(autoridade);
+    if !eh_host_de_loopback(&host) {
+        return None;
+    }
+    // Depois do host (e dos colchetes do IPv6) só cabe `:<porta>` ou nada.
+    let apos_host = if autoridade.starts_with('[') {
+        autoridade.split_once(']').map_or("", |(_, r)| r)
+    } else {
+        &autoridade[host.len()..]
+    };
+    let porta = match apos_host {
+        "" => 80,
+        p => p.strip_prefix(':')?.parse::<u16>().ok()?,
+    };
+    let ip = if host.trim_end_matches('.') == "::1" {
+        IpAddr::V6(Ipv6Addr::LOCALHOST)
+    } else {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    };
+    Some(DestinoHttpDeLoopback {
+        destino: SocketAddr::new(ip, porta),
+        resto: depois.to_string(),
+    })
 }
 
 fn nome_do_aviso(aviso: AvisoObrigatorio) -> &'static str {
@@ -521,6 +575,45 @@ mod testes {
             "HTTPS://exemplo.invalido",
         ] {
             assert_eq!(validar_endereco(endereco), Ok(()), "{endereco}");
+        }
+    }
+
+    // Destino de loopback do gravador da conformidade (T-18): sem DNS,
+    // `localhost` vira 127.0.0.1 literal, caminho/query/fragmento ficam.
+    #[test]
+    fn destino_http_de_loopback_resolve_sem_dns_e_preserva_o_resto() {
+        let casos = [
+            ("http://127.0.0.1:8787/v1", "127.0.0.1:8787", "/v1"),
+            ("http://localhost:20128", "127.0.0.1:20128", ""),
+            ("http://LOCALHOST.:9/a?b=1#c", "127.0.0.1:9", "/a?b=1#c"),
+            ("http://[::1]:8080/v1", "[::1]:8080", "/v1"),
+            ("http://[::1]", "[::1]:80", ""),
+            ("http://localhost", "127.0.0.1:80", ""),
+            ("HTTP://127.0.0.1?x=1", "127.0.0.1:80", "?x=1"),
+        ];
+        for (endereco, destino, resto) in casos {
+            let d = destino_http_de_loopback(endereco).expect(endereco);
+            assert_eq!(d.destino.to_string(), destino, "{endereco}");
+            assert_eq!(d.resto, resto, "{endereco}");
+        }
+    }
+
+    #[test]
+    fn destino_http_de_loopback_recusa_o_que_nao_e_http_em_loopback() {
+        for endereco in [
+            "https://localhost:8443",
+            "http://exemplo.invalido:8080",
+            "http://exemplo.invalido/@localhost",
+            "http://usuario:senha@localhost:8080",
+            "http://127.0.0.2:8080",
+            "http://localhost:porta",
+            "http://localhost:",
+            "http://localhost:99999",
+            "http://",
+            "localhost:8080",
+            "ftp://localhost",
+        ] {
+            assert_eq!(destino_http_de_loopback(endereco), None, "{endereco}");
         }
     }
 
