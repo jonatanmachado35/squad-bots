@@ -182,6 +182,15 @@ fn mascarar_um(texto: &str, segredo: &str) -> String {
     saida
 }
 
+/// O mascaramento de um segredo em um texto, para quem monta texto
+/// próprio a partir de saída do harness (o executor de conformidade):
+/// a mesma rotina do cliente, inclusive para a chave fragmentada por
+/// quebra de linha.
+#[must_use]
+pub fn mascarar_segredo_em(texto: &str, segredo: &str) -> String {
+    mascarar_um(texto, segredo)
+}
+
 /// A rotina única de mascaramento (regra 6): qualquer texto vindo do
 /// harness que possa alcançar um evento de sessão, um erro exposto ou
 /// um registro passa por aqui — o anel de `stderr`, os erros

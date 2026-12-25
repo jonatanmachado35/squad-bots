@@ -52,6 +52,10 @@
 //!   e o ambiente de um **filho** (`FILHO<TAB>ENV<TAB>NOME=VALOR`), para a
 //!   varredura sentinela do CA60 provar que a chave entregue pelo canal
 //!   não reaparece no ambiente do harness nem dos seus filhos.
+//! - `--falha-ao-abrir` (argumento opcional): recusa o `session/new`
+//!   **depois** do `authenticate` conferido — o stderr já mostrou a
+//!   chave recebida (`falso: cabeçalho recebido ...`) quando a abertura
+//!   falha; prova que o texto de erro do executor passa pelo filtro.
 //! - `--encaminha-chave` (argumento opcional, SD-10): depois do
 //!   `authenticate` conferido, o falso **encaminha o cabeçalho recebido
 //!   por TCP ao `baseUrl` do `_meta.gateway`** — o papel de um gateway
@@ -138,6 +142,8 @@ struct Falso {
     /// `--encaminha-chave`: depois do `authenticate` conferido, encaminha
     /// o cabeçalho por TCP ao `baseUrl` do gateway (prova T-18 da SD-10).
     encaminha_chave: bool,
+    /// `--falha-ao-abrir`: recusa o `session/new` depois do `authenticate`.
+    falha_ao_abrir: bool,
     /// `--mcp-ativo`: a sonda `SQUAD-MCP` declara um MCP ativo — o modo
     /// de um harness que trouxer conectores da conta para a sessão.
     mcp_ativo: bool,
@@ -511,6 +517,10 @@ impl Falso {
                 }
             }
             Some("session/new") => {
+                if self.falha_ao_abrir {
+                    self.enviar(&erro(id, -32000, "sessão recusada pelo falso"))?;
+                    return Ok(true);
+                }
                 // CA59: a sessão só nasce com a lista de MCP vazia.
                 let mcp_vazio = v
                     .get("params")
@@ -769,6 +779,7 @@ pub fn executar(argumentos: &[String]) -> Result<(), ErroDoFalso> {
         chave_esperada,
         recebido: None,
         encaminha_chave: argumentos.iter().any(|a| a == "--encaminha-chave"),
+        falha_ao_abrir: argumentos.iter().any(|a| a == "--falha-ao-abrir"),
         mcp_ativo: argumentos.iter().any(|a| a == "--mcp-ativo"),
         ambiente_sujo,
         teima: argumentos.iter().any(|a| a == "--teima"),

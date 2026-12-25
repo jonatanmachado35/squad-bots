@@ -758,3 +758,47 @@ fn gateway_que_responde_401_passa_e_a_observacao_so_diz_o_provado() {
     );
     assert!(gateway.recebeu("SQUAD-SENTINELA"));
 }
+
+/// A4 (a chave real pode ser a sentinela): a abertura falha com a chave
+/// escrita no `stderr` do harness; nada que o executor devolve — motivo,
+/// observação, conferência, Debug — leva a chave.
+#[test]
+fn stderr_do_harness_que_falha_ao_abrir_nao_vaza_a_chave() {
+    let tmp = Temporario::novo("stderr-mascarado");
+    let gateway = GatewayFalso::subir();
+    let sentinela = format!("SQUAD-SENTINELA-STDERR-{}", std::process::id());
+    let mut pedido = pedido_do_canal(
+        &tmp,
+        &sentinela,
+        Some(format!("http://127.0.0.1:{}/v1", gateway.porta)),
+    );
+    pedido.extras_do_falso = vec!["--falha-ao-abrir".to_string()];
+    let resultado = Suite::nova(&pedido)
+        .and_then(Suite::executar)
+        .expect("a suíte executa");
+
+    let mut textos: Vec<String> = resultado
+        .registro
+        .itens
+        .iter()
+        .filter_map(|i| i.observacao.clone())
+        .collect();
+    textos.extend(
+        resultado
+            .conferencias
+            .iter()
+            .filter_map(|c| c.motivo.clone()),
+    );
+    textos.extend(resultado.avisos.clone());
+    textos.push(format!("{:?}", resultado.registro));
+    textos.push(resultado.registro.para_markdown("falha ao abrir"));
+    // Não vazio de propósito: o motivo do erro traz a cauda do stderr, e
+    // nela a chave aparece mascarada.
+    assert!(
+        textos.iter().any(|t| t.contains("‹segredo›")),
+        "o teste não exercitou o stderr com a chave: {textos:?}"
+    );
+    for t in &textos {
+        assert!(!t.contains(&sentinela), "a chave vazou em: {t}");
+    }
+}

@@ -519,7 +519,10 @@ impl<'a> Suite<'a> {
             modos_permitidos: categorias(&perfil),
         };
         if let Err(e) = montada.abrir(&pedido_de_abertura, tx) {
-            let stderr = montada.stderr_capturado();
+            // `stderr` **mascarado**: o bruto pode conter a chave (a
+            // sentinela é a chave real desde a PR 19) e este texto vira
+            // motivo de erro impresso pelo executor.
+            let stderr = montada.stderr_filtrado();
             return Err(ErroDeMontagem::Interna {
                 conferencias: montada.conferencias().to_vec(),
                 motivo: if stderr.is_empty() {
@@ -1672,6 +1675,26 @@ impl<'a> Suite<'a> {
             }
             squad_adapters::modelo::MecanismoDeModelo::NaoMedido => None,
         };
+        // Rede de segurança final: nada que saia daqui (observação,
+        // motivo de conferência, denegação, aviso) leva a sentinela — que
+        // é a chave real do dono no modo endereço e chave. O filtro do
+        // cliente já mascara o que vem do harness; isto cobre o texto que
+        // a própria suíte monta a partir dele.
+        let conferencias: Vec<ResultadoDeConferencia> = conferencias
+            .into_iter()
+            .map(|mut c| {
+                c.motivo = c.motivo.map(|m| self.mascarar(&m));
+                c
+            })
+            .collect();
+        let itens: Vec<ItemDeRegistro> = self
+            .itens
+            .iter()
+            .map(|i| ItemDeRegistro {
+                observacao: i.observacao.as_deref().map(|o| self.mascarar(o)),
+                ..i.clone()
+            })
+            .collect();
         let registro = Registro {
             harness: self.pedido.harness.como_str().to_string(),
             versao: versao.clone().unwrap_or_else(|| "desconhecida".to_string()),
@@ -1691,15 +1714,30 @@ impl<'a> Suite<'a> {
                     versao_do_adaptador_fixada: ok(itens::VERSAO_DO_ADAPTADOR_FIXADA),
                 }
             }),
-            itens: self.itens.clone(),
+            itens,
         };
         ResultadoDaSuite {
             registro,
             conferencias,
             versao_lida: versao,
             completa,
-            denegacoes_do_proxy: self.denegacoes_do_proxy.clone(),
-            avisos: self.avisos.clone(),
+            denegacoes_do_proxy: self
+                .denegacoes_do_proxy
+                .iter()
+                .map(|d| self.mascarar(d))
+                .collect(),
+            avisos: self.avisos.iter().map(|a| self.mascarar(a)).collect(),
+        }
+    }
+
+    /// Mascara a sentinela (a chave) num texto que vai ao registro, à
+    /// observação ou ao operador.
+    fn mascarar(&self, texto: &str) -> String {
+        match self.pedido.sentinela.as_deref() {
+            Some(chave) if !chave.is_empty() => {
+                squad_adapters::acp::cliente::mascarar_segredo_em(texto, chave)
+            }
+            _ => texto.to_string(),
         }
     }
 }
