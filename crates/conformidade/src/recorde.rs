@@ -35,7 +35,8 @@
 //! - **HTTP/1.1 em claro.** A chave só é vista em texto; TLS não é
 //!   suportado (e `https://` nem monta o gravador).
 //!
-//! **Por que o limite é aceitável (verificado no código, driver real):**
+//! **Argumento para aceitar o limite (verificado no código, driver real) —
+//! ACEITE PENDENTE DO DONO, não decidido:**
 //! um gateway que só devolve erro não deixa o registro completo por esse
 //! caminho, porque outros itens **exigidos** só passam com o modelo
 //! respondendo de verdade. Sem resposta do modelo não há pedido de

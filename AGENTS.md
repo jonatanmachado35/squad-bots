@@ -138,8 +138,9 @@ Situação em 2026-12-23:
   leu a chave (o gravador é um intermediário TCP, sem parser HTTP). Limites declarados
   (cabeçalho de `recorde.rs`): resposta não pedida ou imediata (um `503` escrito ao aceitar
   pode confirmar, caracterizado em `limite_conhecido_*`), pipelining, prazo de 3 s (resposta
-  mais tardia reprova), HTTP/1.1 em claro. **Premissa que torna o limite aceitável,
-  conferida no código com o driver real:** um gateway que só devolve erro não completa o
+  mais tardia reprova), HTTP/1.1 em claro. **Argumento para aceitar o limite,
+  conferido no código com o driver real (o ACEITE DO DONO ESTÁ PENDENTE, não é decisão
+  tomada):** um gateway que só devolve erro não completa o
   registro por outro caminho, porque `ambiente_fechado`, `sentinela_do_ambiente` e
   `permissao_em_*` (todos exigidos em `registro::itens_exigidos`) só passam com pedido de
   permissão real do harness (`pedidos_casados`/`env_pedido_casado`), impossível sem o
