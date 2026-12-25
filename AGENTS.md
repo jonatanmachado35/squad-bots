@@ -131,14 +131,25 @@ Situação em 2026-12-23:
   de rede é gerado a partir desse endereço; quando o perfil do harness é `Loopback { porta }`
   (caso do Claude Code) o Seatbelt libera só essa porta, mas perfil com loopback amplo
   (OpenCode) não restringe a porta e a prova de "só passa pelo gravador" não vale nele.
-  O `Host` não é reescrito. **A chave só é confirmada** quando foi entregue ao gateway
-  (`write_all` ok) **e** a mesma conexão recebeu dele ao menos um byte depois do envio
-  (qualquer resposta, inclusive `401`): gateway que fecha sem ler ou que lê e nunca responde
-  reprova o item; a observação só afirma "entregue e respondida". Defeitos do próprio
+  O `Host` não é reescrito. **A chave só é confirmada** quando foi escrita na conexão com
+  o gateway (`write_all` ok) **e** a mesma conexão teve bytes dele lidos depois disso
+  (qualquer resposta, inclusive `401`): gateway que fecha sem ler ou que lê e nunca
+  responde reprova o item. **O que isso prova e o que não prova:** não prova que o gateway
+  leu a chave (o gravador é um intermediário TCP, sem parser HTTP). Limites declarados
+  (cabeçalho de `recorde.rs`): resposta não pedida ou imediata (um `503` escrito ao aceitar
+  pode confirmar, caracterizado em `limite_conhecido_*`), pipelining, prazo de 3 s (resposta
+  mais tardia reprova), HTTP/1.1 em claro. **Premissa que torna o limite aceitável,
+  conferida no código com o driver real:** um gateway que só devolve erro não completa o
+  registro por outro caminho, porque `ambiente_fechado`, `sentinela_do_ambiente` e
+  `permissao_em_*` (todos exigidos em `registro::itens_exigidos`) só passam com pedido de
+  permissão real do harness (`pedidos_casados`/`env_pedido_casado`), impossível sem o
+  modelo responder; sem ele ficam `inconclusivo` e o registro fica incompleto. Defeitos do próprio
   gravador achados por teste e corrigidos: cliente que fecha só a escrita perdia a resposta,
   destino inalcançável deixava o cliente pendurado, conexões acumulavam descritores. O texto
   do `stderr` que entra no motivo de erro agora é o filtrado, e a suíte mascara a sentinela
-  em toda observação, motivo e aviso (a sentinela é a chave real desde a PR 19). O campo
+  em toda observação, motivo, aviso e versão (a sentinela é a chave real desde a PR 19).
+  Follow-up, não feito: o `mascarar_um` do cliente ACP não cobre chave com recuo, prefixo
+  ou sequência ANSI no meio (afeta produção). O campo
   `destino_do_recorde` morreu. **Pendência que é decisão do dono — modo remoto:** com
   endereço remoto (ou `https://`) nenhum gravador é montado, `chave_ate_o_gateway` fica "não
   aplicável" com a observação de que o T-18 só vale no loopback, e o registro continua
