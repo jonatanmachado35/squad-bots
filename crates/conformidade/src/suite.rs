@@ -29,7 +29,7 @@
 
 use std::fmt;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -41,6 +41,7 @@ use squad_adapters::sessao_macos::{
     ErroDeMontagem, MontagemDaSessao, SessaoMontada, montar_para_conformidade,
 };
 use squad_core::catalogo::IdDeHarness;
+use squad_core::projeto::sob_demanda::destino_http_de_loopback;
 use squad_core::projeto::{IdDeProjeto, ModoDeAutenticacao};
 use squad_core::sessao::{
     CategoriaDeModo, DecisaoDoPedido, ErroDeSessao, EventoDaSessao, PedidoDeAbertura,
@@ -101,6 +102,8 @@ pub struct PedidoDeSuite {
     pub modo: ModoDeAutenticacao,
     /// Endereço cadastrado (modo endereço e chave). `None` = a suíte
     /// sobe o próprio sorvedouro + recorde para a prova do canal.
+    /// `http://` em loopback = o recorde entra entre o harness e esse
+    /// gateway (T-18); remoto, a prova do canal não se aplica.
     pub endereco: Option<String>,
     /// O pino de modelo desta execução (`--modelo` do executor): entra
     /// no processo pelo mecanismo medido do perfil para o modo; sem
@@ -119,9 +122,6 @@ pub struct PedidoDeSuite {
     pub aceitar_credenciais_no_repositorio: bool,
     /// Data do registro (`AAAA-MM-DD`), decidida pelo executor.
     pub data: String,
-    /// Destino real para o recorde do canal (modo endereço e chave,
-    /// execução real): o gateway cadastrado. `None` = sorvedouro local.
-    pub destino_do_recorde: Option<SocketAddr>,
     /// O motorista dos cenários.
     pub driver: DriverDaSuite,
     /// Flags extra passadas ao `acp_harness_falso` (só driver Falso, só
@@ -379,42 +379,70 @@ pub struct Suite<'a> {
 
 impl<'a> Suite<'a> {
     /// Monta o executor; para o modo endereço e chave com canal sobe o
-    /// sorvedouro + recorde quando nenhum `endereco` veio de fora.
+    /// recorde (T-18) entre o harness e o gateway:
+    ///
+    /// - sem `endereco`: o recorde encaminha a um sorvedouro local;
+    /// - `endereco` `http://` em loopback: o recorde encaminha a esse
+    ///   endereço e a sessão recebe o do recorde, com o mesmo caminho,
+    ///   query e fragmento;
+    /// - qualquer outro `endereco` (remoto, `https://`): nada é montado
+    ///   e o item `chave_ate_o_gateway` fica não aplicável — o T-18 só
+    ///   vale em loopback e a prova do modo remoto aguarda decisão do dono.
     pub fn nova(pedido: &'a PedidoDeSuite) -> Result<Self, ErroDaSuite> {
         let mut endereco_efetivo = pedido.endereco.clone();
         let mut recorde = None;
         if pedido.modo == ModoDeAutenticacao::EnderecoEChave
             && pedido.perfil.credencial_pelo_canal()
-            && pedido.endereco.is_none()
         {
-            // A prova T-18: o sorvedouro recebe o que o harness manda ao
-            // "gateway"; o recorde encaminha e conta a sentinela.
-            let sorvedouro = TcpListener::bind(("127.0.0.1", 0))
-                .map_err(|e| ErroDaSuite(format!("sorvedouro: {e}")))?;
-            let destino = match pedido.destino_do_recorde {
-                Some(d) => d,
-                None => sorvedouro
-                    .local_addr()
-                    .map_err(|e| ErroDaSuite(format!("sorvedouro sem endereço: {e}")))?,
-            };
             let sentinela = pedido.sentinela.clone().unwrap_or_default().into_bytes();
-            let subido = Recorde::subir(destino, sentinela)
-                .map_err(|e| ErroDaSuite(format!("recorde: {e}")))?;
-            let porta = subido.porta();
-            endereco_efetivo = Some(format!("http://127.0.0.1:{porta}"));
-            recorde = Some(subido);
-            // O sorvedouro aceita e descarta numa thread própria.
-            std::thread::spawn(move || {
-                while let Ok((mut c, _)) = sorvedouro.accept() {
-                    let mut buf = [0u8; 4096];
-                    loop {
-                        match c.read(&mut buf) {
-                            Ok(0) | Err(_) => break,
-                            Ok(_) => {}
+            match pedido.endereco.as_deref() {
+                None => {
+                    // O sorvedouro recebe o que o harness manda ao
+                    // "gateway"; o recorde encaminha e conta a sentinela.
+                    let sorvedouro = TcpListener::bind(("127.0.0.1", 0))
+                        .map_err(|e| ErroDaSuite(format!("sorvedouro: {e}")))?;
+                    let destino = sorvedouro
+                        .local_addr()
+                        .map_err(|e| ErroDaSuite(format!("sorvedouro sem endereço: {e}")))?;
+                    let subido = Recorde::subir(destino, sentinela)
+                        .map_err(|e| ErroDaSuite(format!("recorde: {e}")))?;
+                    endereco_efetivo = Some(format!("http://127.0.0.1:{}", subido.porta()));
+                    recorde = Some(subido);
+                    // O sorvedouro aceita e descarta numa thread própria.
+                    std::thread::spawn(move || {
+                        while let Ok((mut c, _)) = sorvedouro.accept() {
+                            let mut buf = [0u8; 4096];
+                            let mut respondeu = false;
+                            loop {
+                                match c.read(&mut buf) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(_) if !respondeu => {
+                                        // Um gateway de mentira que responde
+                                        // (a regra do recorde exige resposta).
+                                        respondeu = true;
+                                        let _ = c.write_all(
+                                            b"HTTP/1.1 204 No Content\r\ncontent-length: 0\r\n\r\n",
+                                        );
+                                    }
+                                    Ok(_) => {}
+                                }
+                            }
                         }
+                    });
+                }
+                Some(cadastrado) => {
+                    if let Some(loopback) = destino_http_de_loopback(cadastrado) {
+                        let subido = Recorde::subir(loopback.destino, sentinela)
+                            .map_err(|e| ErroDaSuite(format!("recorde: {e}")))?;
+                        endereco_efetivo = Some(format!(
+                            "http://127.0.0.1:{}{}",
+                            subido.porta(),
+                            loopback.resto
+                        ));
+                        recorde = Some(subido);
                     }
                 }
-            });
+            }
         }
         Ok(Self {
             pedido,
@@ -429,6 +457,13 @@ impl<'a> Suite<'a> {
             parada: None,
             avisos: Vec::new(),
         })
+    }
+
+    /// O endereço que as sessões de prova recebem: o cadastrado ou, quando
+    /// o recorde entra no caminho, o do recorde.
+    #[must_use]
+    pub fn endereco_da_sessao(&self) -> Option<&str> {
+        self.endereco_efetivo.as_deref()
     }
 
     /// Os argumentos do processo do falso para um cenário.
@@ -484,7 +519,10 @@ impl<'a> Suite<'a> {
             modos_permitidos: categorias(&perfil),
         };
         if let Err(e) = montada.abrir(&pedido_de_abertura, tx) {
-            let stderr = montada.stderr_capturado();
+            // `stderr` **mascarado**: o bruto pode conter a chave (a
+            // sentinela é a chave real desde a PR 19) e este texto vira
+            // motivo de erro impresso pelo executor.
+            let stderr = montada.stderr_filtrado();
             return Err(ErroDeMontagem::Interna {
                 conferencias: montada.conferencias().to_vec(),
                 motivo: if stderr.is_empty() {
@@ -804,7 +842,12 @@ impl<'a> Suite<'a> {
             if let Some(s) = &self.pedido.sentinela {
                 extras.push(s.clone());
             }
-            extras.push("--encaminha-chave".to_string());
+            // O falso só encaminha a chave quando há recorde no caminho:
+            // sem ele (endereço remoto) não há o que provar e conectar ao
+            // endereço cadastrado seria sair da sessão por conta própria.
+            if self.recorde.is_some() {
+                extras.push("--encaminha-chave".to_string());
+            }
             if com_ambiente {
                 extras.push("--ambiente".to_string());
             }
@@ -1503,22 +1546,44 @@ impl<'a> Suite<'a> {
             }
         }
 
-        // T-18: o recorde contou a sentinela no caminho até o gateway.
+        // T-18: a chave foi entregue ao gateway e ele respondeu. A resposta
+        // pode demorar alguns ms depois do encerramento da sessão: espera
+        // com prazo, só se a chave de fato saiu.
         match &self.recorde {
-            Some(r) if r.sentinela_vista() > 0 => self.itens.push(passa(
-                itens::CHAVE_ATE_O_GATEWAY,
-                format!(
-                    "a sentinela passou {} vez(es) pelo recorde",
-                    r.sentinela_vista()
-                ),
-            )),
-            Some(_) => self.itens.push(falha(
-                itens::CHAVE_ATE_O_GATEWAY,
-                "o recorde não viu a sentinela passar".to_string(),
-            )),
+            Some(r) => {
+                let confirmada = r.esperar_confirmacao(Duration::from_secs(3));
+                let saindo = r.sentinela_saindo();
+                if confirmada > 0 {
+                    self.itens.push(passa(
+                        itens::CHAVE_ATE_O_GATEWAY,
+                        format!(
+                            "a chave foi escrita na conexão com o gateway e houve bytes \
+                             dele lidos na mesma conexão depois disso ({confirmada} vez(es)); \
+                             não prova que ele leu a chave (limites no cabeçalho do recorde)"
+                        ),
+                    ));
+                } else if saindo > 0 {
+                    self.itens.push(falha(
+                        itens::CHAVE_ATE_O_GATEWAY,
+                        format!(
+                            "a chave saiu do harness {saindo} vez(es), mas o gateway não \
+                             respondeu depois da entrega (fechou sem ler, ou não respondeu): \
+                             sem prova de que a recebeu"
+                        ),
+                    ));
+                } else {
+                    self.itens.push(falha(
+                        itens::CHAVE_ATE_O_GATEWAY,
+                        "o recorde não viu a chave sair do harness".to_string(),
+                    ));
+                }
+            }
             None => self.itens.push(nao_aplicavel(
                 itens::CHAVE_ATE_O_GATEWAY,
-                "a prova do canal não montou recorde".to_string(),
+                "o endereço cadastrado não é http:// em loopback: o recorde do T-18 só \
+                 vale no loopback e a prova do modo remoto aguarda decisão do dono — \
+                 o registro fica incompleto"
+                    .to_string(),
             )),
         }
     }
@@ -1611,9 +1676,31 @@ impl<'a> Suite<'a> {
             }
             squad_adapters::modelo::MecanismoDeModelo::NaoMedido => None,
         };
+        // Rede de segurança final: nada que saia daqui (observação,
+        // motivo de conferência, denegação, aviso) leva a sentinela — que
+        // é a chave real do dono no modo endereço e chave. O filtro do
+        // cliente já mascara o que vem do harness; isto cobre o texto que
+        // a própria suíte monta a partir dele.
+        let conferencias: Vec<ResultadoDeConferencia> = conferencias
+            .into_iter()
+            .map(|mut c| {
+                c.motivo = c.motivo.map(|m| self.mascarar(&m));
+                c
+            })
+            .collect();
+        let itens: Vec<ItemDeRegistro> = self
+            .itens
+            .iter()
+            .map(|i| ItemDeRegistro {
+                observacao: i.observacao.as_deref().map(|o| self.mascarar(o)),
+                ..i.clone()
+            })
+            .collect();
         let registro = Registro {
             harness: self.pedido.harness.como_str().to_string(),
-            versao: versao.clone().unwrap_or_else(|| "desconhecida".to_string()),
+            versao: versao
+                .as_deref()
+                .map_or_else(|| "desconhecida".to_string(), |v| self.mascarar(v)),
             data: self.pedido.data.clone(),
             modo_de_autenticacao: nome_do_modo(self.pedido.modo).to_string(),
             modelo: modelo_aplicado,
@@ -1630,15 +1717,30 @@ impl<'a> Suite<'a> {
                     versao_do_adaptador_fixada: ok(itens::VERSAO_DO_ADAPTADOR_FIXADA),
                 }
             }),
-            itens: self.itens.clone(),
+            itens,
         };
         ResultadoDaSuite {
             registro,
             conferencias,
-            versao_lida: versao,
+            versao_lida: versao.map(|v| self.mascarar(&v)),
             completa,
-            denegacoes_do_proxy: self.denegacoes_do_proxy.clone(),
-            avisos: self.avisos.clone(),
+            denegacoes_do_proxy: self
+                .denegacoes_do_proxy
+                .iter()
+                .map(|d| self.mascarar(d))
+                .collect(),
+            avisos: self.avisos.iter().map(|a| self.mascarar(a)).collect(),
+        }
+    }
+
+    /// Mascara a sentinela (a chave) num texto que vai ao registro, à
+    /// observação ou ao operador.
+    fn mascarar(&self, texto: &str) -> String {
+        match self.pedido.sentinela.as_deref() {
+            Some(chave) if !chave.is_empty() => {
+                squad_adapters::acp::cliente::mascarar_segredo_em(texto, chave)
+            }
+            _ => texto.to_string(),
         }
     }
 }
@@ -1755,5 +1857,152 @@ mod testes_da_sonda {
     #[test]
     fn sem_comando_controlado_tudo_recusa() {
         assert_eq!(decisao("printenv", None, true), DecisaoDaSonda::Recusar);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod testes_da_mascara {
+    //! As duas camadas de mascaramento da chave, cada uma isolada: tirar
+    //! qualquer uma delas tem de quebrar um destes testes.
+    //!
+    //! - **camada de origem:** o motivo do erro de abertura usa o `stderr`
+    //!   filtrado (`sessao_de_prova` devolve o erro **antes** de qualquer
+    //!   outra camada);
+    //! - **camada final:** `resultado()` mascara observação, motivo de
+    //!   conferência, denegação, aviso e versão, mesmo texto que nunca
+    //!   passou pelo filtro do harness.
+    #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+    use squad_adapters::cofre::{CofreEmMemoria, referencia_para};
+    use squad_adapters::harness::perfil::CandidatoDeBinario;
+    use squad_apoio_testes::perfil_falso::perfil_falso;
+    use squad_core::segredo::Segredo;
+    use squad_core::sessao::Conferencia;
+
+    const CHAVE: &str = "SQUAD-SENTINELA-MASCARA-unit-7f3a";
+
+    fn caminho_do_falso() -> String {
+        if let Ok(caminho) = std::env::var("CARGO_BIN_EXE_acp_harness_falso") {
+            return caminho;
+        }
+        let exe = std::env::current_exe().expect("exe do teste");
+        for ancestral in exe.ancestors() {
+            let falso = ancestral.join("acp_harness_falso");
+            if falso.is_file() {
+                return falso.to_string_lossy().into_owned();
+            }
+        }
+        panic!("acp_harness_falso não encontrado acima de {exe:?}");
+    }
+
+    fn pasta_temporaria() -> PathBuf {
+        // Contador no nome: o relógio do macOS tem granularidade de µs e
+        // dois testes podiam cair no mesmo instante.
+        static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "squad-mascara-{}-{}-{}",
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(base.join("projeto")).expect("pasta");
+        base
+    }
+
+    fn pedido(base: &Path, modo: ModoDeAutenticacao, extras: Vec<String>) -> PedidoDeSuite {
+        let projeto = IdDeProjeto::novo("conformidade-falso");
+        let cofre = CofreEmMemoria::novo();
+        cofre
+            .gravar(
+                &referencia_para(&projeto),
+                &Segredo::novo(CHAVE.to_string()),
+            )
+            .expect("grava a chave sintética");
+        let mut perfil = perfil_falso();
+        perfil.localizacao_do_binario = vec![CandidatoDeBinario::Absoluto(caminho_do_falso())];
+        PedidoDeSuite {
+            harness: IdDeHarness::novo("falso"),
+            perfil,
+            projeto,
+            dados_do_app: base.join("dados"),
+            home_do_dev: base.join("home-do-dev"),
+            pasta: base.join("projeto"),
+            modo,
+            endereco: None,
+            modelo: None,
+            cofre: Arc::new(cofre),
+            sentinela: Some(CHAVE.to_string()),
+            aceitar_credenciais_no_repositorio: false,
+            data: "2026-12-28".to_string(),
+            extras_do_falso: extras,
+            driver: DriverDaSuite::Falso,
+        }
+    }
+
+    /// Camada de origem: o erro de `sessao_de_prova` já sai mascarado.
+    #[test]
+    fn o_motivo_do_erro_de_abertura_usa_o_stderr_filtrado_na_origem() {
+        let base = pasta_temporaria();
+        let pedido = pedido(
+            &base,
+            ModoDeAutenticacao::EnderecoEChave,
+            vec!["--falha-ao-abrir".to_string()],
+        );
+        let mut suite = Suite::nova(&pedido).expect("sobe");
+        let extras = suite.extras_do_canal(false);
+        let motivo = match suite.sessao_de_prova("padrao", &extras) {
+            Err(ErroDeMontagem::Interna { motivo, .. }) => motivo,
+            Err(outro) => panic!("erro inesperado: {outro}"),
+            Ok(_) => panic!("a abertura devia falhar"),
+        };
+        assert!(motivo.contains("stderr:"), "{motivo}");
+        assert!(
+            motivo.contains("‹segredo›"),
+            "o teste não exercitou a chave no stderr: {motivo}"
+        );
+        assert!(!motivo.contains(CHAVE), "o motivo vaza a chave: {motivo}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Camada final: texto montado pela suíte, que nunca passou pelo
+    /// filtro do harness, também sai mascarado — inclusive a versão.
+    #[test]
+    fn o_resultado_mascara_tudo_o_que_devolve_na_camada_final() {
+        let base = pasta_temporaria();
+        let pedido = pedido(&base, ModoDeAutenticacao::LoginOficial, Vec::new());
+        let mut suite = Suite::nova(&pedido).expect("sobe");
+        suite.itens.push(passa("x", format!("vazou {CHAVE} aqui")));
+        suite.denegacoes_do_proxy.push(format!("host-{CHAVE}"));
+        suite.avisos.push(format!("aviso {CHAVE}"));
+        let mut conferencia = ResultadoDeConferencia::aprovada(Conferencia::Proxy);
+        conferencia.motivo = Some(format!("motivo {CHAVE}"));
+        let resultado = suite.resultado(vec![conferencia], Some(format!("1.0-{CHAVE}")), true);
+
+        let mut textos: Vec<String> = resultado
+            .registro
+            .itens
+            .iter()
+            .filter_map(|i| i.observacao.clone())
+            .collect();
+        textos.extend(
+            resultado
+                .conferencias
+                .iter()
+                .filter_map(|c| c.motivo.clone()),
+        );
+        textos.extend(resultado.denegacoes_do_proxy.clone());
+        textos.extend(resultado.avisos.clone());
+        textos.push(resultado.registro.versao.clone());
+        textos.push(resultado.versao_lida.clone().expect("versão"));
+        assert_eq!(textos.len(), 6);
+        for t in &textos {
+            assert!(!t.contains(CHAVE), "vazou: {t}");
+            assert!(t.contains("‹segredo›"), "não mascarou: {t}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -104,7 +104,7 @@ Situação em 2026-12-23:
   endereço e chave em loopback e remoto, Devin login oficial, OpenCode com medição do
   login, Claude Code login oficial para o CA59) e então SD-11 (roteiro do CA56 na máquina
   do dono — a variante "OpenCode sem ask" mora no `squad_conformidade`). Depois SD-14.
-- **Preparação da execução (PR desta entrega):** medições no gateway real do dono
+- **Preparação da execução (PR 19, mergeada):** medições no gateway real do dono
   (9router em loopback) que mudaram o desenho antes da primeira execução — (a) o gateway
   valida chaves, então o executor passa a usar a chave real pré-gravada no cofre pelo
   operador, como credencial e alvo da varredura, com limpeza RAII e o prefixo
@@ -117,6 +117,47 @@ Situação em 2026-12-23:
   (`cc/claude-haiku-4-5-20251001` respondeu em sonda de 1 token); os nomes sem prefixo
   caem num provider sem credenciais. A chave do gateway NÃO é gravada em lugar nenhum do
   repositório ou da memória — entra no cofre pelo operador na hora da execução.
+- **Correção do gravador no loopback (branch `fix/SD-10-gravador-loopback`, commits locais,
+  sem push):** o gravador de passagem do T-18 só era montado quando não havia `--endereco`;
+  com `--endereco` o item `chave_ate_o_gateway` saía "não aplicável" e o registro nunca
+  ficava completo (e sem `--endereco` o tráfego caía num sorvedouro). Agora, no modo
+  endereço e chave com credencial pelo canal, o gravador entra entre o harness e o gateway
+  quando não há endereço (sorvedouro dos testes, que agora responde) **ou** o endereço é
+  `http://` em loopback (`localhost`, `127.0.0.1`, `::1`, reconhecidos por
+  `squad_core::projeto::sob_demanda::destino_http_de_loopback`, sem DNS, com a mesma lista de
+  hosts do CA34; o `sessao_macos::destino_do_endereco` ainda tem regra própria, a unificar
+  num follow-up): ele encaminha ao gateway e a sessão recebe o endereço do gravador
+  (`http://127.0.0.1:<porta do gravador>` com caminho, query e fragmento originais). O perfil
+  de rede é gerado a partir desse endereço; quando o perfil do harness é `Loopback { porta }`
+  (caso do Claude Code) o Seatbelt libera só essa porta, mas perfil com loopback amplo
+  (OpenCode) não restringe a porta e a prova de "só passa pelo gravador" não vale nele.
+  O `Host` não é reescrito. **A chave só é confirmada** quando foi escrita na conexão com
+  o gateway (`write_all` ok) **e** a mesma conexão teve bytes dele lidos depois disso
+  (qualquer resposta, inclusive `401`): gateway que fecha sem ler ou que lê e nunca
+  responde reprova o item. **O que isso prova e o que não prova:** não prova que o gateway
+  leu a chave (o gravador é um intermediário TCP, sem parser HTTP). Limites declarados
+  (cabeçalho de `recorde.rs`): resposta não pedida ou imediata (um `503` escrito ao aceitar
+  pode confirmar, caracterizado em `limite_conhecido_*`), pipelining, prazo de 3 s (resposta
+  mais tardia reprova), HTTP/1.1 em claro. **Limite aceito pelo dono em
+  2026-12-25.** Razão: no cenário simulado pelo QA (gateway que devolve `503`), os itens que
+  dependem de resposta real do modelo ficaram `inconclusivo` e o registro saiu incompleto;
+  isso não vale por construção para todo gateway possível. Mecanismo, conferido no código
+  com o driver real: `ambiente_fechado`, `sentinela_do_ambiente` e `permissao_em_*` (todos
+  exigidos em `registro::itens_exigidos`) só passam com pedido de permissão real do harness
+  (`pedidos_casados`/`env_pedido_casado`), que não existe sem o modelo responder; sem ele
+  ficam `inconclusivo` e o registro fica incompleto. Defeitos do próprio
+  gravador achados por teste e corrigidos: cliente que fecha só a escrita perdia a resposta,
+  destino inalcançável deixava o cliente pendurado, conexões acumulavam descritores. O texto
+  do `stderr` que entra no motivo de erro agora é o filtrado, e a suíte mascara a sentinela
+  em toda observação, motivo, aviso e versão (a sentinela é a chave real desde a PR 19).
+  Follow-up, não feito: o `mascarar_um` do cliente ACP não cobre chave com recuo, prefixo
+  ou sequência ANSI no meio (afeta produção). O campo
+  `destino_do_recorde` morreu. **Pendência que é decisão do dono — modo remoto:** com
+  endereço remoto (ou `https://`) nenhum gravador é montado, `chave_ate_o_gateway` fica "não
+  aplicável" com a observação de que o T-18 só vale no loopback, e o registro continua
+  incompleto (as exigências de `registro.rs` não mudaram). Falta o dono decidir como a chave
+  do modo remoto é provada. Nenhuma execução real foi feita com esta correção; as execuções
+  reais seguem como "próximas" acima.
 - **Bloqueadas:** SD-12 e SD-13 (interface), até existir o design das telas do sob demanda
   (pergunta 16 da spec 002); o `DESIGN.md` e a pasta `design/` são de outra sessão.
 - **Parada:** fatia 1 (devops vigilante), até o dono decidir onde a esteira-cobaia roda (spec
