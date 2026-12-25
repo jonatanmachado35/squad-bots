@@ -584,7 +584,7 @@ mod testes {
     fn destino_http_de_loopback_resolve_sem_dns_e_preserva_o_resto() {
         let casos = [
             ("http://127.0.0.1:8787/v1", "127.0.0.1:8787", "/v1"),
-            ("http://localhost:20128", "127.0.0.1:20128", ""),
+            ("http://localhost:9300", "127.0.0.1:9300", ""),
             ("http://LOCALHOST.:9/a?b=1#c", "127.0.0.1:9", "/a?b=1#c"),
             ("http://[::1]:8080/v1", "[::1]:8080", "/v1"),
             ("http://[::1]", "[::1]:80", ""),
