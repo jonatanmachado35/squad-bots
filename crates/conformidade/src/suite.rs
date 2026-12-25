@@ -1557,8 +1557,9 @@ impl<'a> Suite<'a> {
                     self.itens.push(passa(
                         itens::CHAVE_ATE_O_GATEWAY,
                         format!(
-                            "a chave foi entregue ao gateway e respondida por ele \
-                             {confirmada} vez(es) (observada pelo recorde)"
+                            "a chave foi escrita na conexão com o gateway e houve bytes \
+                             dele lidos na mesma conexão depois disso ({confirmada} vez(es)); \
+                             não prova que ele leu a chave (limites no cabeçalho do recorde)"
                         ),
                     ));
                 } else if saindo > 0 {

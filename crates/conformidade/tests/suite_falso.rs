@@ -753,9 +753,12 @@ fn gateway_que_responde_401_passa_e_a_observacao_so_diz_o_provado() {
     );
     let obs = item(&resultado, "chave_ate_o_gateway");
     assert!(
-        obs.contains("entregue") && obs.contains("respondida"),
+        obs.contains("escrita na conexão com o gateway")
+            && obs.contains("lidos na mesma conexão")
+            && obs.contains("não prova que ele leu"),
         "{obs}"
     );
+    assert!(!obs.contains("entregue ao gateway"), "{obs}");
     assert!(gateway.recebeu("SQUAD-SENTINELA"));
 }
 

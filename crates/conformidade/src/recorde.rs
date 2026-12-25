@@ -8,16 +8,44 @@
 //! caminho exatamente o que o harness transmitiu, sem guardar conteúdo
 //! — só contadores e o número de conexões.
 //!
-//! ## O que conta como "chegou"
+//! ## O que conta como "chegou", e os limites disso
 //!
 //! Ver a chave passar **não** é prova: um gateway que aceita e fecha sem
 //! ler nada também a deixaria passar. Uma ocorrência só é **confirmada**
 //! quando (1) o `write_all` do bloco que a contém ao destino deu certo e
-//! (2) a mesma conexão recebeu do destino ao menos um byte depois do
-//! envio (qualquer resposta serve, inclusive `401`). A ordem é decidida
-//! sob um mutex por conexão, então a resposta lida pela outra thread
-//! antes de o envio se registrar também confirma, sem falso negativo; e
-//! byte do destino anterior ao início do envio nunca confirma.
+//! (2) a mesma conexão recebeu do destino ao menos um byte **lido depois
+//! desse envio** (qualquer resposta serve, inclusive `401`). A ordem é
+//! decidida sob um mutex por conexão: a resposta lida pela outra thread
+//! antes de o envio se registrar também confirma (sem falso negativo), e
+//! byte que o gravador já tinha lido antes do início do envio não confirma.
+//!
+//! **O que isso prova:** a chave foi escrita na conexão com o gateway e
+//! houve bytes dele lidos nessa conexão depois disso. **Não prova que ele
+//! leu a chave** — o gravador é um intermediário TCP e não interpreta
+//! HTTP. Limites declarados:
+//!
+//! - **Resposta não pedida ou imediata.** Um gateway que escreve um erro
+//!   (ex.: `503`) assim que aceita e fecha sem ler a chave pode confirmar,
+//!   se esses bytes só forem lidos pelo gravador depois do marco do envio
+//!   (já estavam no kernel). Teste que caracteriza: `limite_conhecido_*`.
+//! - **Pipelining.** Resposta ainda em curso de um pedido anterior, lida
+//!   depois do envio de outro, confirma este.
+//! - **Prazo.** A suíte espera 3 s pela confirmação depois do
+//!   encerramento da sessão; resposta mais tardia reprova o item.
+//! - **HTTP/1.1 em claro.** A chave só é vista em texto; TLS não é
+//!   suportado (e `https://` nem monta o gravador).
+//!
+//! **Por que o limite é aceitável (verificado no código, driver real):**
+//! um gateway que só devolve erro não deixa o registro completo por esse
+//! caminho, porque outros itens **exigidos** só passam com o modelo
+//! respondendo de verdade. Sem resposta do modelo não há pedido de
+//! permissão: `ambiente_fechado` (`Suite::item_ambiente`, conferência
+//! `env_pedido_casado`) e `sentinela_do_ambiente` (`itens_da_credencial`)
+//! viram `inconclusivo`, e `permissao_em_*` (`itens_da_categoria`, turno
+//! sem pedido) também — todos exigidos por `registro::itens_exigidos`,
+//! então o registro fica incompleto. `pedidos_casados` só cresce com um
+//! `PedidoDePermissao` real do harness que casa exatamente o comando
+//! controlado (`turno_interno`).
 //!
 //! A sentinela é um texto único por execução (ex.:
 //! `SQUAD-SENTINELA-<pid>-<aleatorio>`): procurá-la não exibe segredo
@@ -46,9 +74,8 @@ struct Contadores {
 struct DaConexao {
     /// Bytes recebidos do destino nesta conexão, desde o início.
     respondido: u64,
-    /// Entregues, à espera de resposta: `(respondido antes do envio,
-    /// ocorrências)`.
-    pendentes: Vec<(u64, usize)>,
+    /// Ocorrências entregues e ainda sem resposta posterior ao envio.
+    pendentes: usize,
 }
 
 type Travado<T> = Arc<Mutex<T>>;
@@ -332,7 +359,7 @@ fn copiar_do_cliente(
             if estado.respondido > marco {
                 contadores.confirmada.fetch_add(achados, Ordering::SeqCst);
             } else {
-                estado.pendentes.push((marco, achados));
+                estado.pendentes += achados;
             }
         }
     }
@@ -356,9 +383,9 @@ fn copiar_do_destino(
         {
             let mut estado = travar(da_conexao);
             estado.respondido += lidos as u64;
-            // Todo pendente tem marco ≤ `respondido` anterior: a leitura
-            // que acaba de chegar é posterior ao envio.
-            let confirmadas: usize = estado.pendentes.drain(..).map(|(_, n)| n).sum();
+            // Todo pendente foi entregue com `respondido == marco`: a
+            // leitura que acaba de chegar é posterior ao envio.
+            let confirmadas = std::mem::take(&mut estado.pendentes);
             if confirmadas > 0 {
                 contadores
                     .confirmada
@@ -799,5 +826,86 @@ mod testes {
                 }
             }
         })
+    }
+
+    /// LIMITE CONHECIDO, não garantia (ver o cabeçalho do módulo): o
+    /// gravador é um intermediário TCP e não interpreta HTTP. Um gateway
+    /// que **nunca lê** a chave e só escreve um erro (`503`) e fecha a
+    /// escrita faz a chave contar como "entregue e respondida". O teste
+    /// existe para que o limite seja visível e para que uma mudança que o
+    /// fechasse (ou o ampliasse) apareça na revisão.
+    ///
+    /// Determinístico: o destino só escreve o `503` depois de o cliente
+    /// confirmar que a chave já foi escrita; nunca chama `read`.
+    #[test]
+    fn limite_conhecido_gateway_que_responde_erro_sem_ler_a_chave_confirma() {
+        let ouvinte = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let destino = ouvinte.local_addr().expect("addr");
+        let (chave_escrita, espera) = channel::<()>();
+        let (fim, espera_fim) = channel::<()>();
+        let servidor = thread::spawn(move || {
+            let (mut c, _) = ouvinte.accept().expect("accept");
+            espera.recv_timeout(Duration::from_secs(10)).expect("sinal");
+            c.write_all(b"HTTP/1.1 503 Service Unavailable\r\n\r\n")
+                .expect("503");
+            // Só fecha a escrita (FIN): fechar com a chave não lida
+            // mandaria RST e o resultado dependeria do kernel.
+            c.shutdown(Shutdown::Write).expect("fim da escrita");
+            let _ = espera_fim.recv_timeout(Duration::from_secs(10));
+        });
+        let recorde = Recorde::subir(destino, b"SEGREDO-X".to_vec()).expect("sobe");
+        let mut c = TcpStream::connect(("127.0.0.1", recorde.porta())).expect("conecta");
+        c.write_all(PEDIDO).expect("escreve a chave");
+        chave_escrita.send(()).expect("sinal");
+        assert!(
+            espera_contar(&recorde, 1),
+            "o limite conhecido deixou de existir: atualize o cabeçalho do módulo"
+        );
+        assert_eq!(recorde.sentinela_vista(), 1);
+        let _ = fim.send(());
+        servidor.join().expect("servidor");
+        recorde.encerrar();
+    }
+
+    /// Estresse do `encerrar`: subir, abrir várias conexões (algumas
+    /// escrevendo muito para um destino que não lê, outras ociosas) e
+    /// encerrar — sempre dentro do prazo, sem pendurar.
+    #[test]
+    fn encerrar_sob_conexoes_bloqueadas_nao_pendura() {
+        let mudo = servidor(|c| {
+            // Aceita e nunca lê: o buffer enche e o `write_all` do recorde
+            // bloqueia.
+            thread::sleep(Duration::from_secs(20));
+            drop(c);
+        });
+        let eco = eco_varias();
+        for volta in 0..25 {
+            let destino = if volta % 2 == 0 { mudo } else { eco };
+            let recorde = Recorde::subir(destino, b"SEGREDO-X".to_vec()).expect("sobe");
+            let porta = recorde.porta();
+            for _ in 0..3 {
+                thread::spawn(move || {
+                    if let Ok(mut c) = TcpStream::connect(("127.0.0.1", porta)) {
+                        let _ = c.set_write_timeout(Some(Duration::from_secs(10)));
+                        let bloco = vec![b'x'; 64 * 1024];
+                        for _ in 0..128 {
+                            if c.write_all(&bloco).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+            // Uma conexão ociosa (nada escrito).
+            let _ociosa = TcpStream::connect(("127.0.0.1", porta)).expect("conecta");
+            thread::sleep(Duration::from_millis(40));
+            let (tx, rx) = channel();
+            thread::spawn(move || {
+                recorde.encerrar();
+                let _ = tx.send(());
+            });
+            rx.recv_timeout(Duration::from_secs(5))
+                .unwrap_or_else(|_| panic!("encerrar pendurou na volta {volta}"));
+        }
     }
 }
