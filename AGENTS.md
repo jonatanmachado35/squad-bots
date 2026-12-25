@@ -117,25 +117,34 @@ Situação em 2026-12-23:
   (`cc/claude-haiku-4-5-20251001` respondeu em sonda de 1 token); os nomes sem prefixo
   caem num provider sem credenciais. A chave do gateway NÃO é gravada em lugar nenhum do
   repositório ou da memória — entra no cofre pelo operador na hora da execução.
-- **Correção do gravador no loopback (branch `fix/SD-10-gravador-loopback`, commit local,
+- **Correção do gravador no loopback (branch `fix/SD-10-gravador-loopback`, commits locais,
   sem push):** o gravador de passagem do T-18 só era montado quando não havia `--endereco`;
   com `--endereco` o item `chave_ate_o_gateway` saía "não aplicável" e o registro nunca
   ficava completo (e sem `--endereco` o tráfego caía num sorvedouro). Agora, no modo
   endereço e chave com credencial pelo canal, o gravador entra entre o harness e o gateway
-  quando não há endereço (sorvedouro dos testes) **ou** o endereço é `http://` em loopback
-  (`localhost`, `127.0.0.1`, `::1`, classificação única em
-  `squad_core::projeto::sob_demanda::destino_http_de_loopback`, sem DNS): ele encaminha ao
-  gateway e a sessão recebe o endereço do gravador (`http://127.0.0.1:<porta do gravador>`
-  com caminho, query e fragmento originais; o Seatbelt libera só essa porta). O `Host` não
-  é reescrito. Dois defeitos do próprio gravador, achados por teste, também corrigidos:
-  cliente que fecha só a escrita perdia a resposta, e destino inalcançável deixava o
-  cliente pendurado. O campo `destino_do_recorde` morreu. **Pendência que é decisão do
-  dono — modo remoto:** com endereço remoto (ou `https://`) nenhum gravador é montado,
-  `chave_ate_o_gateway` fica "não aplicável" com a observação de que o T-18 só vale no
-  loopback, e o registro continua incompleto (as exigências de `registro.rs` não mudaram).
-  Falta o dono decidir como a chave do modo remoto é provada (por exemplo, gateway remoto
-  que confirma o recebimento, ou aceitar a prova só no loopback). Nenhuma execução real
-  foi feita com esta correção; as execuções reais seguem como "próximas" acima.
+  quando não há endereço (sorvedouro dos testes, que agora responde) **ou** o endereço é
+  `http://` em loopback (`localhost`, `127.0.0.1`, `::1`, reconhecidos por
+  `squad_core::projeto::sob_demanda::destino_http_de_loopback`, sem DNS, com a mesma lista de
+  hosts do CA34; o `sessao_macos::destino_do_endereco` ainda tem regra própria, a unificar
+  num follow-up): ele encaminha ao gateway e a sessão recebe o endereço do gravador
+  (`http://127.0.0.1:<porta do gravador>` com caminho, query e fragmento originais). O perfil
+  de rede é gerado a partir desse endereço; quando o perfil do harness é `Loopback { porta }`
+  (caso do Claude Code) o Seatbelt libera só essa porta, mas perfil com loopback amplo
+  (OpenCode) não restringe a porta e a prova de "só passa pelo gravador" não vale nele.
+  O `Host` não é reescrito. **A chave só é confirmada** quando foi entregue ao gateway
+  (`write_all` ok) **e** a mesma conexão recebeu dele ao menos um byte depois do envio
+  (qualquer resposta, inclusive `401`): gateway que fecha sem ler ou que lê e nunca responde
+  reprova o item; a observação só afirma "entregue e respondida". Defeitos do próprio
+  gravador achados por teste e corrigidos: cliente que fecha só a escrita perdia a resposta,
+  destino inalcançável deixava o cliente pendurado, conexões acumulavam descritores. O texto
+  do `stderr` que entra no motivo de erro agora é o filtrado, e a suíte mascara a sentinela
+  em toda observação, motivo e aviso (a sentinela é a chave real desde a PR 19). O campo
+  `destino_do_recorde` morreu. **Pendência que é decisão do dono — modo remoto:** com
+  endereço remoto (ou `https://`) nenhum gravador é montado, `chave_ate_o_gateway` fica "não
+  aplicável" com a observação de que o T-18 só vale no loopback, e o registro continua
+  incompleto (as exigências de `registro.rs` não mudaram). Falta o dono decidir como a chave
+  do modo remoto é provada. Nenhuma execução real foi feita com esta correção; as execuções
+  reais seguem como "próximas" acima.
 - **Bloqueadas:** SD-12 e SD-13 (interface), até existir o design das telas do sob demanda
   (pergunta 16 da spec 002); o `DESIGN.md` e a pasta `design/` são de outra sessão.
 - **Parada:** fatia 1 (devops vigilante), até o dono decidir onde a esteira-cobaia roda (spec
