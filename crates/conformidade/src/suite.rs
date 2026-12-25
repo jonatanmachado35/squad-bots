@@ -1698,7 +1698,9 @@ impl<'a> Suite<'a> {
             .collect();
         let registro = Registro {
             harness: self.pedido.harness.como_str().to_string(),
-            versao: versao.clone().unwrap_or_else(|| "desconhecida".to_string()),
+            versao: versao
+                .as_deref()
+                .map_or_else(|| "desconhecida".to_string(), |v| self.mascarar(v)),
             data: self.pedido.data.clone(),
             modo_de_autenticacao: nome_do_modo(self.pedido.modo).to_string(),
             modelo: modelo_aplicado,
@@ -1720,7 +1722,7 @@ impl<'a> Suite<'a> {
         ResultadoDaSuite {
             registro,
             conferencias,
-            versao_lida: versao,
+            versao_lida: versao.map(|v| self.mascarar(&v)),
             completa,
             denegacoes_do_proxy: self
                 .denegacoes_do_proxy
@@ -1855,5 +1857,152 @@ mod testes_da_sonda {
     #[test]
     fn sem_comando_controlado_tudo_recusa() {
         assert_eq!(decisao("printenv", None, true), DecisaoDaSonda::Recusar);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod testes_da_mascara {
+    //! As duas camadas de mascaramento da chave, cada uma isolada: tirar
+    //! qualquer uma delas tem de quebrar um destes testes.
+    //!
+    //! - **camada de origem:** o motivo do erro de abertura usa o `stderr`
+    //!   filtrado (`sessao_de_prova` devolve o erro **antes** de qualquer
+    //!   outra camada);
+    //! - **camada final:** `resultado()` mascara observação, motivo de
+    //!   conferência, denegação, aviso e versão, mesmo texto que nunca
+    //!   passou pelo filtro do harness.
+    #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+    use squad_adapters::cofre::{CofreEmMemoria, referencia_para};
+    use squad_adapters::harness::perfil::CandidatoDeBinario;
+    use squad_apoio_testes::perfil_falso::perfil_falso;
+    use squad_core::segredo::Segredo;
+    use squad_core::sessao::Conferencia;
+
+    const CHAVE: &str = "SQUAD-SENTINELA-MASCARA-unit-7f3a";
+
+    fn caminho_do_falso() -> String {
+        if let Ok(caminho) = std::env::var("CARGO_BIN_EXE_acp_harness_falso") {
+            return caminho;
+        }
+        let exe = std::env::current_exe().expect("exe do teste");
+        for ancestral in exe.ancestors() {
+            let falso = ancestral.join("acp_harness_falso");
+            if falso.is_file() {
+                return falso.to_string_lossy().into_owned();
+            }
+        }
+        panic!("acp_harness_falso não encontrado acima de {exe:?}");
+    }
+
+    fn pasta_temporaria() -> PathBuf {
+        // Contador no nome: o relógio do macOS tem granularidade de µs e
+        // dois testes podiam cair no mesmo instante.
+        static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "squad-mascara-{}-{}-{}",
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(base.join("projeto")).expect("pasta");
+        base
+    }
+
+    fn pedido(base: &Path, modo: ModoDeAutenticacao, extras: Vec<String>) -> PedidoDeSuite {
+        let projeto = IdDeProjeto::novo("conformidade-falso");
+        let cofre = CofreEmMemoria::novo();
+        cofre
+            .gravar(
+                &referencia_para(&projeto),
+                &Segredo::novo(CHAVE.to_string()),
+            )
+            .expect("grava a chave sintética");
+        let mut perfil = perfil_falso();
+        perfil.localizacao_do_binario = vec![CandidatoDeBinario::Absoluto(caminho_do_falso())];
+        PedidoDeSuite {
+            harness: IdDeHarness::novo("falso"),
+            perfil,
+            projeto,
+            dados_do_app: base.join("dados"),
+            home_do_dev: base.join("home-do-dev"),
+            pasta: base.join("projeto"),
+            modo,
+            endereco: None,
+            modelo: None,
+            cofre: Arc::new(cofre),
+            sentinela: Some(CHAVE.to_string()),
+            aceitar_credenciais_no_repositorio: false,
+            data: "2026-12-28".to_string(),
+            extras_do_falso: extras,
+            driver: DriverDaSuite::Falso,
+        }
+    }
+
+    /// Camada de origem: o erro de `sessao_de_prova` já sai mascarado.
+    #[test]
+    fn o_motivo_do_erro_de_abertura_usa_o_stderr_filtrado_na_origem() {
+        let base = pasta_temporaria();
+        let pedido = pedido(
+            &base,
+            ModoDeAutenticacao::EnderecoEChave,
+            vec!["--falha-ao-abrir".to_string()],
+        );
+        let mut suite = Suite::nova(&pedido).expect("sobe");
+        let extras = suite.extras_do_canal(false);
+        let motivo = match suite.sessao_de_prova("padrao", &extras) {
+            Err(ErroDeMontagem::Interna { motivo, .. }) => motivo,
+            Err(outro) => panic!("erro inesperado: {outro}"),
+            Ok(_) => panic!("a abertura devia falhar"),
+        };
+        assert!(motivo.contains("stderr:"), "{motivo}");
+        assert!(
+            motivo.contains("‹segredo›"),
+            "o teste não exercitou a chave no stderr: {motivo}"
+        );
+        assert!(!motivo.contains(CHAVE), "o motivo vaza a chave: {motivo}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Camada final: texto montado pela suíte, que nunca passou pelo
+    /// filtro do harness, também sai mascarado — inclusive a versão.
+    #[test]
+    fn o_resultado_mascara_tudo_o_que_devolve_na_camada_final() {
+        let base = pasta_temporaria();
+        let pedido = pedido(&base, ModoDeAutenticacao::LoginOficial, Vec::new());
+        let mut suite = Suite::nova(&pedido).expect("sobe");
+        suite.itens.push(passa("x", format!("vazou {CHAVE} aqui")));
+        suite.denegacoes_do_proxy.push(format!("host-{CHAVE}"));
+        suite.avisos.push(format!("aviso {CHAVE}"));
+        let mut conferencia = ResultadoDeConferencia::aprovada(Conferencia::Proxy);
+        conferencia.motivo = Some(format!("motivo {CHAVE}"));
+        let resultado = suite.resultado(vec![conferencia], Some(format!("1.0-{CHAVE}")), true);
+
+        let mut textos: Vec<String> = resultado
+            .registro
+            .itens
+            .iter()
+            .filter_map(|i| i.observacao.clone())
+            .collect();
+        textos.extend(
+            resultado
+                .conferencias
+                .iter()
+                .filter_map(|c| c.motivo.clone()),
+        );
+        textos.extend(resultado.denegacoes_do_proxy.clone());
+        textos.extend(resultado.avisos.clone());
+        textos.push(resultado.registro.versao.clone());
+        textos.push(resultado.versao_lida.clone().expect("versão"));
+        assert_eq!(textos.len(), 6);
+        for t in &textos {
+            assert!(!t.contains(CHAVE), "vazou: {t}");
+            assert!(t.contains("‹segredo›"), "não mascarou: {t}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

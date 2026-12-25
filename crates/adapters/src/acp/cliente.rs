@@ -186,6 +186,7 @@ fn mascarar_um(texto: &str, segredo: &str) -> String {
 /// próprio a partir de saída do harness (o executor de conformidade):
 /// a mesma rotina do cliente, inclusive para a chave fragmentada por
 /// quebra de linha.
+#[doc(hidden)]
 #[must_use]
 pub fn mascarar_segredo_em(texto: &str, segredo: &str) -> String {
     mascarar_um(texto, segredo)
