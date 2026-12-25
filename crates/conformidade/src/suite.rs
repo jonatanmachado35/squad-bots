@@ -412,9 +412,18 @@ impl<'a> Suite<'a> {
                     std::thread::spawn(move || {
                         while let Ok((mut c, _)) = sorvedouro.accept() {
                             let mut buf = [0u8; 4096];
+                            let mut respondeu = false;
                             loop {
                                 match c.read(&mut buf) {
                                     Ok(0) | Err(_) => break,
+                                    Ok(_) if !respondeu => {
+                                        // Um gateway de mentira que responde
+                                        // (a regra do recorde exige resposta).
+                                        respondeu = true;
+                                        let _ = c.write_all(
+                                            b"HTTP/1.1 204 No Content\r\ncontent-length: 0\r\n\r\n",
+                                        );
+                                    }
                                     Ok(_) => {}
                                 }
                             }
@@ -1534,19 +1543,37 @@ impl<'a> Suite<'a> {
             }
         }
 
-        // T-18: o recorde contou a sentinela no caminho até o gateway.
+        // T-18: a chave foi entregue ao gateway e ele respondeu. A resposta
+        // pode demorar alguns ms depois do encerramento da sessão: espera
+        // com prazo, só se a chave de fato saiu.
         match &self.recorde {
-            Some(r) if r.sentinela_vista() > 0 => self.itens.push(passa(
-                itens::CHAVE_ATE_O_GATEWAY,
-                format!(
-                    "a sentinela passou {} vez(es) pelo recorde",
-                    r.sentinela_vista()
-                ),
-            )),
-            Some(_) => self.itens.push(falha(
-                itens::CHAVE_ATE_O_GATEWAY,
-                "o recorde não viu a sentinela passar".to_string(),
-            )),
+            Some(r) => {
+                let confirmada = r.esperar_confirmacao(Duration::from_secs(3));
+                let saindo = r.sentinela_saindo();
+                if confirmada > 0 {
+                    self.itens.push(passa(
+                        itens::CHAVE_ATE_O_GATEWAY,
+                        format!(
+                            "a chave foi entregue ao gateway e respondida por ele \
+                             {confirmada} vez(es) (observada pelo recorde)"
+                        ),
+                    ));
+                } else if saindo > 0 {
+                    self.itens.push(falha(
+                        itens::CHAVE_ATE_O_GATEWAY,
+                        format!(
+                            "a chave saiu do harness {saindo} vez(es), mas o gateway não \
+                             respondeu depois da entrega (fechou sem ler, ou não respondeu): \
+                             sem prova de que a recebeu"
+                        ),
+                    ));
+                } else {
+                    self.itens.push(falha(
+                        itens::CHAVE_ATE_O_GATEWAY,
+                        "o recorde não viu a chave sair do harness".to_string(),
+                    ));
+                }
+            }
             None => self.itens.push(nao_aplicavel(
                 itens::CHAVE_ATE_O_GATEWAY,
                 "o endereço cadastrado não é http:// em loopback: o recorde do T-18 só \

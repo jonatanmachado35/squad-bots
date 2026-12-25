@@ -447,8 +447,19 @@ fn montar_para_conformidade_abre_o_que_o_produto_fecha() {
 
 // --- T-18 no loopback: o gravador entre o harness e o gateway do dono ---
 
+/// Como o gateway falso se comporta com o que recebe.
+#[derive(Clone, Copy)]
+enum Comportamento {
+    /// Lê e responde com esta linha de status (depois de ver `\n`).
+    Responde(&'static [u8]),
+    /// Lê tudo e nunca responde.
+    LeESilencia,
+    /// Aceita e fecha sem ler nada.
+    FechaSemLer,
+}
+
 /// Um gateway falso em loopback: aceita várias conexões, grava o que
-/// recebe (só nos testes, com chave sintética) e responde `200`.
+/// recebe (só nos testes, com chave sintética) e se comporta como pedido.
 struct GatewayFalso {
     porta: u16,
     recebido: Arc<Mutex<Vec<u8>>>,
@@ -456,12 +467,20 @@ struct GatewayFalso {
 
 impl GatewayFalso {
     fn subir() -> Self {
+        Self::subir_com(Comportamento::Responde(b"HTTP/1.1 200 OK\r\n\r\n"))
+    }
+
+    fn subir_com(comportamento: Comportamento) -> Self {
         let escuta = TcpListener::bind("127.0.0.1:0").expect("bind");
         let porta = escuta.local_addr().expect("addr").port();
         let recebido: Arc<Mutex<Vec<u8>>> = Arc::default();
         let gravado = Arc::clone(&recebido);
         std::thread::spawn(move || {
             while let Ok((mut c, _)) = escuta.accept() {
+                if matches!(comportamento, Comportamento::FechaSemLer) {
+                    drop(c);
+                    continue;
+                }
                 let gravado = Arc::clone(&gravado);
                 std::thread::spawn(move || {
                     let mut buf = [0u8; 4096];
@@ -470,8 +489,10 @@ impl GatewayFalso {
                             break;
                         }
                         gravado.lock().expect("mutex").extend_from_slice(&buf[..n]);
-                        if buf[..n].contains(&b'\n') {
-                            let _ = c.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+                        if let Comportamento::Responde(resposta) = comportamento
+                            && buf[..n].contains(&b'\n')
+                        {
+                            let _ = c.write_all(resposta);
                         }
                     }
                 });
@@ -555,9 +576,12 @@ fn endereco_em_loopback_monta_o_gravador_e_a_chave_chega_ao_gateway() {
             .registro
             .esta_completo(&pedido.perfil, ModoDeAutenticacao::EnderecoEChave)
     );
-    // A5: a sessão recebeu a porta do gravador, não a do gateway (e o
-    // Seatbelt só liberava a porta da sessão: a chave só chegou ao
-    // gateway passando pelo gravador).
+    // A5: a sessão recebeu a porta do gravador, não a do gateway. Que
+    // ela não alcance o gateway direto é a propriedade do perfil de
+    // `RedeDoPerfil::Loopback { porta }` (só a porta do endereço da
+    // sessão), provada em `apoio_testes/tests/rede.rs`
+    // (`ca55_modo_loopback_conecta_so_na_porta_cadastrada`); aqui se
+    // prova o elo que faltava: a porta entregue à sessão é a do gravador.
     assert_ne!(porta_de(&da_sessao), gateway.porta, "{da_sessao}");
     assert!(da_sessao.ends_with("/v1"), "{da_sessao}");
 
@@ -649,4 +673,88 @@ fn endereco_efetivo_troca_so_o_host_e_a_porta() {
         );
         assert_ne!(porta, p, "de {endereco}");
     }
+}
+
+/// O que `chave_ate_o_gateway` diz numa execução contra o gateway falso.
+fn executa_contra(
+    comportamento: Comportamento,
+    rotulo: &str,
+) -> (
+    PedidoDeSuite,
+    GatewayFalso,
+    squad_conformidade::suite::ResultadoDaSuite,
+) {
+    let tmp = Temporario::novo(rotulo);
+    let gateway = GatewayFalso::subir_com(comportamento);
+    let sentinela = format!("SQUAD-SENTINELA-{rotulo}-{}", std::process::id());
+    let pedido = pedido_do_canal(
+        &tmp,
+        &sentinela,
+        Some(format!("http://127.0.0.1:{}/v1", gateway.porta)),
+    );
+    let resultado = Suite::nova(&pedido)
+        .and_then(Suite::executar)
+        .expect("a suíte executa");
+    (pedido, gateway, resultado)
+}
+
+/// BUG-01: gateway que aceita e fecha sem ler nada não recebeu a chave —
+/// o item reprova e o registro fica incompleto.
+#[test]
+fn gateway_que_fecha_sem_ler_reprova_chave_ate_o_gateway() {
+    let (pedido, gateway, resultado) = executa_contra(Comportamento::FechaSemLer, "fecha");
+    assert_eq!(
+        resultado_do_item(&resultado, "chave_ate_o_gateway"),
+        Some(ResultadoDeItem::Falha),
+        "{}",
+        item(&resultado, "chave_ate_o_gateway")
+    );
+    assert!(item(&resultado, "chave_ate_o_gateway").contains("sem prova"));
+    assert!(!gateway.recebeu("SQUAD-SENTINELA"));
+    assert!(
+        !resultado
+            .registro
+            .esta_completo(&pedido.perfil, ModoDeAutenticacao::EnderecoEChave)
+    );
+}
+
+/// Gateway que lê e nunca responde: a chave foi entregue, mas sem
+/// resposta o item não passa.
+#[test]
+fn gateway_que_le_e_nao_responde_nao_passa() {
+    let (pedido, gateway, resultado) = executa_contra(Comportamento::LeESilencia, "silencia");
+    assert_eq!(
+        resultado_do_item(&resultado, "chave_ate_o_gateway"),
+        Some(ResultadoDeItem::Falha),
+        "{}",
+        item(&resultado, "chave_ate_o_gateway")
+    );
+    assert!(gateway.recebeu("SQUAD-SENTINELA"), "o gateway leu a chave");
+    assert!(
+        !resultado
+            .registro
+            .esta_completo(&pedido.perfil, ModoDeAutenticacao::EnderecoEChave)
+    );
+}
+
+/// Gateway que responde `401` (recusa a chave): recebeu e se manifestou
+/// — conta como entrega.
+#[test]
+fn gateway_que_responde_401_passa_e_a_observacao_so_diz_o_provado() {
+    let (_, gateway, resultado) = executa_contra(
+        Comportamento::Responde(b"HTTP/1.1 401 Unauthorized\r\n\r\n"),
+        "recusa",
+    );
+    assert_eq!(
+        resultado_do_item(&resultado, "chave_ate_o_gateway"),
+        Some(ResultadoDeItem::Passa),
+        "{}",
+        item(&resultado, "chave_ate_o_gateway")
+    );
+    let obs = item(&resultado, "chave_ate_o_gateway");
+    assert!(
+        obs.contains("entregue") && obs.contains("respondida"),
+        "{obs}"
+    );
+    assert!(gateway.recebeu("SQUAD-SENTINELA"));
 }
