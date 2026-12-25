@@ -35,11 +35,13 @@
 //! - **HTTP/1.1 em claro.** A chave só é vista em texto; TLS não é
 //!   suportado (e `https://` nem monta o gravador).
 //!
-//! **Argumento para aceitar o limite (verificado no código, driver real) —
-//! ACEITE PENDENTE DO DONO, não decidido:**
-//! um gateway que só devolve erro não deixa o registro completo por esse
-//! caminho, porque outros itens **exigidos** só passam com o modelo
-//! respondendo de verdade. Sem resposta do modelo não há pedido de
+//! **Limite aceito pelo dono em 2026-12-25.** Razão: no cenário simulado
+//! pelo QA (gateway que devolve `503`), os itens que dependem de resposta
+//! real do modelo ficaram `inconclusivo` e o registro saiu incompleto.
+//! Isso **não** vale por construção para todo gateway possível. O
+//! mecanismo, conferido no código com o driver real: outros itens
+//! **exigidos** só passam com o modelo respondendo de verdade. Sem
+//! resposta do modelo não há pedido de
 //! permissão: `ambiente_fechado` (`Suite::item_ambiente`, conferência
 //! `env_pedido_casado`) e `sentinela_do_ambiente` (`itens_da_credencial`)
 //! viram `inconclusivo`, e `permissao_em_*` (`itens_da_categoria`, turno
